@@ -28,7 +28,7 @@ struct ContentView: View {
                 Button("Reload Current Dock") { model.reload() }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("The Dock was modified since DockApp loaded it. Applying would overwrite those changes; reloading discards the changes made here.")
+                Text("The Dock was modified since SpaceDock loaded it. Applying would overwrite those changes; reloading discards the changes made here.")
             }
             .alert("Error", isPresented: Binding(
                 get: { model.errorMessage != nil },

@@ -1,4 +1,4 @@
-// Draws the DockApp icon and writes Assets/AppIcon.icns and Assets/icon.png.
+// Draws the SpaceDock icon and writes Assets/AppIcon.icns and Assets/icon.png.
 // Run from the repository root: swift scripts/make-icon.swift
 import AppKit
 
@@ -95,7 +95,7 @@ func png(pixels: Int) -> Data {
 
 let fileManager = FileManager.default
 let assets = URL(fileURLWithPath: "Assets", isDirectory: true)
-let iconset = fileManager.temporaryDirectory.appendingPathComponent("DockApp-\(UUID().uuidString).iconset")
+let iconset = fileManager.temporaryDirectory.appendingPathComponent("SpaceDock-\(UUID().uuidString).iconset")
 try fileManager.createDirectory(at: assets, withIntermediateDirectories: true)
 try fileManager.createDirectory(at: iconset, withIntermediateDirectories: true)
 defer { try? fileManager.removeItem(at: iconset) }

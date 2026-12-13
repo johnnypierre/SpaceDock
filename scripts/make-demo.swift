@@ -1,4 +1,4 @@
-// Replays the guided tour of the demo mode and writes Assets/screenshot.png and Assets/demo.gif.
+// Replays the guided tour of the demo mode and writes Assets/demo.gif.
 // Run from the repository root, after ./build-app.sh: swift scripts/make-demo.swift
 // Do not touch the window during the tour: a real click interrupts the drag in progress.
 // With a directory as argument, reuses the frames it contains instead of replaying the tour.
@@ -17,11 +17,11 @@ let frames: URL
 if CommandLine.arguments.count > 1 {
     frames = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 } else {
-    frames = fileManager.temporaryDirectory.appendingPathComponent("DockApp-demo-\(UUID().uuidString)", isDirectory: true)
+    frames = fileManager.temporaryDirectory.appendingPathComponent("SpaceDock-demo-\(UUID().uuidString)", isDirectory: true)
     try fileManager.createDirectory(at: frames, withIntermediateDirectories: true)
     // The app drives itself, captures its own window, then quits.
     let app = Process()
-    app.executableURL = URL(fileURLWithPath: "DockApp.app/Contents/MacOS/DockApp")
+    app.executableURL = URL(fileURLWithPath: "SpaceDock.app/Contents/MacOS/SpaceDock")
     app.arguments = ["--demo-tour", frames.path]
     try app.run()
     app.waitUntilExit()
@@ -33,14 +33,9 @@ defer {
 let images = try fileManager.contentsOfDirectory(at: frames, includingPropertiesForKeys: nil)
     .filter { $0.lastPathComponent.hasPrefix("frame-") }
     .sorted { $0.lastPathComponent < $1.lastPathComponent }
-let capture = frames.appendingPathComponent("screenshot.png")
-guard !images.isEmpty, fileManager.fileExists(atPath: capture.path) else {
+guard !images.isEmpty else {
     fatalError("The tour did not produce its frames in \(frames.path).")
 }
-
-let screenshot = assets.appendingPathComponent("screenshot.png")
-try? fileManager.removeItem(at: screenshot)
-try fileManager.copyItem(at: capture, to: screenshot)
 
 // Consecutive identical captures become a single frame, shown for longer.
 var steps: [(url: URL, data: Data, delay: Double)] = []
@@ -72,4 +67,4 @@ for step in steps {
 guard CGImageDestinationFinalize(gif) else {
     fatalError("Couldn't write \(gifURL.path).")
 }
-print("OK: Assets/screenshot.png, Assets/demo.gif (\(steps.count) frames from \(images.count) captures)")
+print("OK: Assets/demo.gif (\(steps.count) frames from \(images.count) captures)")

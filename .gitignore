@@ -1,5 +1,5 @@
 .build/
-DockApp.app/
+SpaceDock.app/
 *.dmg
 .DS_Store
 .swiftpm/

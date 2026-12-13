@@ -65,11 +65,11 @@ struct DockCommands: Commands {
 }
 
 @main
-struct DockAppApp: App {
+struct SpaceDockApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        WindowGroup("DockApp") {
+        WindowGroup("SpaceDock") {
             ContentView(model: appDelegate.model)
         }
         .windowResizability(.contentMinSize)

@@ -3,8 +3,8 @@ import SwiftUI
 
 /// Guided tour of the demo mode (`--demo-tour [directory]`): the app drives itself with fake mouse
 /// events, sent to its own window, that go through the same gestures as a real mouse.
-/// With a directory, the window is captured ten times a second (frame-000.png…), a still is taken
-/// in the middle of a drag (screenshot.png), then the app quits: this is what produces the README images.
+/// With a directory, the window is captured ten times a second (frame-000.png…), then the app quits:
+/// this is what produces the README demo.
 enum DemoTour {
     /// Fake cursor drawn during the tour: fake events do not move the real cursor.
     final class Pointer: ObservableObject {
@@ -49,7 +49,7 @@ enum DemoTour {
             await pause(0.6)
 
             await drag(from: tray(.spacer), to: between("Mail", "Maps"))
-            await drag(from: tray(.spacer), to: between("FaceTime", "Music"), snapshotMidway: true)
+            await drag(from: tray(.spacer), to: between("FaceTime", "Music"))
             await drag(from: tray(.smallSpacer), to: between("Music", "System Settings"))
             await drag(from: center(of: "Photos"), to: center(of: "Maps", dx: -10))
             await drag(from: center(of: "System Settings"), to: above("FaceTime"))
@@ -96,16 +96,12 @@ enum DemoTour {
 
         // MARK: Gestures
 
-        private func drag(from start: CGPoint, to end: CGPoint, snapshotMidway: Bool = false) async {
+        private func drag(from start: CGPoint, to end: CGPoint) async {
             await glide(to: start)
             await pause(0.25)
             send(.leftMouseDown, at: start)
             await move(from: start, to: end, steps: 16) { self.send(.leftMouseDragged, at: $0) }
-            await pause(0.35)
-            if snapshotMidway, let framesDirectory {
-                snapshot(to: framesDirectory.appendingPathComponent("screenshot.png"))
-            }
-            await pause(0.25)
+            await pause(0.6)
             send(.leftMouseUp, at: end)
             await pause(0.6)
         }

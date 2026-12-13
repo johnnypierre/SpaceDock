@@ -1,13 +1,13 @@
 #!/bin/bash
-# Builds DockApp as a universal binary, assembles DockApp.app and packs it into a .dmg.
+# Builds SpaceDock as a universal binary, assembles SpaceDock.app and packs it into a .dmg.
 # Run on macOS 13+ with Xcode.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 VERSION="1.1.0"
-APP="DockApp.app"
-# Fixed name, so the README can link to releases/latest/download/DockApp.dmg for every version.
-DMG="DockApp.dmg"
+APP="SpaceDock.app"
+# Fixed name, so the README can link to releases/latest/download/SpaceDock.dmg for every version.
+DMG="SpaceDock.dmg"
 
 # The Command Line Tools alone failed to build this project (CLT 27.2, macOS 27.3):
 # if xcode-select points to them and Xcode.app is installed, build with Xcode instead.
@@ -23,7 +23,7 @@ BIN_DIR="$("${BUILD[@]}" --show-bin-path)"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN_DIR/DockApp" "$APP/Contents/MacOS/DockApp"
+cp "$BIN_DIR/SpaceDock" "$APP/Contents/MacOS/SpaceDock"
 cp "Assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<EOF
@@ -33,10 +33,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <dict>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleName</key><string>DockApp</string>
-    <key>CFBundleDisplayName</key><string>DockApp</string>
-    <key>CFBundleIdentifier</key><string>local.dockapp</string>
-    <key>CFBundleExecutable</key><string>DockApp</string>
+    <key>CFBundleName</key><string>SpaceDock</string>
+    <key>CFBundleDisplayName</key><string>SpaceDock</string>
+    <key>CFBundleIdentifier</key><string>local.spacedock</string>
+    <key>CFBundleExecutable</key><string>SpaceDock</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -57,6 +57,6 @@ trap 'rm -rf "$STAGING"' EXIT
 ditto "$APP" "$STAGING/$APP"
 ln -s /Applications "$STAGING/Applications"
 rm -f "$DMG"
-hdiutil create -quiet -volname "DockApp" -srcfolder "$STAGING" -format UDZO "$DMG"
+hdiutil create -quiet -volname "SpaceDock" -srcfolder "$STAGING" -format UDZO "$DMG"
 
 echo "OK: $APP (run with: open $APP) and $DMG"

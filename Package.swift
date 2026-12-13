@@ -2,9 +2,9 @@
 import PackageDescription
 
 let package = Package(
-    name: "DockApp",
+    name: "SpaceDock",
     platforms: [.macOS(.v13)],
     targets: [
-        .executableTarget(name: "DockApp", path: "Sources/DockApp")
+        .executableTarget(name: "SpaceDock", path: "Sources/SpaceDock")
     ]
 )

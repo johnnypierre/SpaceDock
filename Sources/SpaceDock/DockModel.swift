@@ -189,7 +189,7 @@ final class DockModel: ObservableObject {
     }
 
     private static func failure(_ code: Int, _ message: String) -> NSError {
-        NSError(domain: "DockApp", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+        NSError(domain: "SpaceDock", code: code, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
     private func setPreferences(apps: CFPropertyList?, others: CFPropertyList?) throws {
@@ -289,7 +289,7 @@ final class DockModel: ObservableObject {
 
     private var backupDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("DockApp", isDirectory: true)
+            .appendingPathComponent("SpaceDock", isDirectory: true)
     }
 
     private func backupURL(named name: String) -> URL {
