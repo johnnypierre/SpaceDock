@@ -13,6 +13,15 @@ enum TileKind {
         case .item: return nil
         }
     }
+
+    /// What the preview calls a tile that has no name of its own.
+    var name: String {
+        switch self {
+        case .spacer: return String(localized: "Spacer")
+        case .smallSpacer: return String(localized: "Small spacer")
+        case .item: return String(localized: "Item")
+        }
+    }
 }
 
 struct DockTile: Identifiable {
@@ -22,19 +31,23 @@ struct DockTile: Identifiable {
     let kind: TileKind
     let label: String
     let icon: NSImage?
+    /// `target(of: raw)`, read once: resolving the path goes to the disk, which a tile on an unreachable
+    /// volume could hold up, and the targets are compared at every edit.
+    let target: String
 
     init(raw: [String: Any], id: UUID = UUID()) {
         self.id = id
         self.raw = raw
+        target = Self.target(of: raw)
         let type = raw["tile-type"] as? String ?? ""
         switch type {
         case "spacer-tile":
             kind = .spacer
-            label = "Spacer"
+            label = TileKind.spacer.name
             icon = nil
         case "small-spacer-tile":
             kind = .smallSpacer
-            label = "Small spacer"
+            label = TileKind.smallSpacer.name
             icon = nil
         default:
             kind = .item
@@ -43,7 +56,7 @@ struct DockTile: Identifiable {
             label = (data["file-label"] as? String)
                 ?? (data["label"] as? String)
                 ?? path.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
-                ?? "Item"
+                ?? TileKind.item.name
             icon = path.map { NSWorkspace.shared.icon(forFile: $0) }
         }
     }
@@ -68,11 +81,23 @@ struct DockTile: Identifiable {
     /// Type and target of a tile, used to compare two states of the Dock.
     static func identity(of raw: [String: Any]) -> String {
         let type = raw["tile-type"] as? String ?? ""
+        return "\(type)|\(target(of: raw))"
+    }
+
+    /// What a tile points to. A file comes down to its resolved path, because the Dock rewrites
+    /// the paths it is given (plain path or `file://` URL, trailing slash, percent-encoding, symbolic link):
+    /// written in one form and read back in another, it must still be the same tile.
+    static func target(of raw: [String: Any]) -> String {
         let data = raw["tile-data"] as? [String: Any] ?? [:]
-        let target = ["file-data", "url"].lazy
-            .compactMap { (data[$0] as? [String: Any])?["_CFURLString"] as? String }
-            .first ?? ""
-        return "\(type)|\(target)"
+        if let path = path(from: data) {
+            return URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        }
+        return (data["url"] as? [String: Any])?["_CFURLString"] as? String ?? ""
+    }
+
+    /// What a tile for this file would point to, in the form of `target(of:)`.
+    static func target(ofFile url: URL) -> String {
+        URL(fileURLWithPath: url.path).resolvingSymlinksInPath().path
     }
 
     private static func path(from tileData: [String: Any]) -> String? {
@@ -99,7 +124,7 @@ enum DockSection {
 final class DockModel: ObservableObject {
     @Published var apps: [DockTile] = []
     @Published var others: [DockTile] = []
-    @Published var selection: UUID?
+    @Published private(set) var selection: Set<UUID> = []
     @Published var dirty = false
     @Published var errorMessage: String?
     @Published var hasBackup = false
@@ -107,13 +132,47 @@ final class DockModel: ObservableObject {
     @Published var conflict = false
     @Published private(set) var canUndo = false
     @Published private(set) var canRedo = false
+    /// Open and recent apps shown after the pinned ones, given what the editor would pin.
+    @Published private(set) var transientApps: [TransientApp] = []
+    @Published private(set) var edge = DockEdge.bottom
 
     /// Demo mode (`--demo`): a sample Dock replaces the real one, and nothing is ever written.
     let demo: Bool
 
-    private let domain = "com.apple.dock" as CFString
+    /// The backup history, most recent first.
+    @Published private(set) var backups: [DockBackup] = []
+    /// The Dock as it was before SpaceDock first wrote to it, if it ever did.
+    @Published private(set) var originalBackup: DockBackup?
+    /// The layouts saved by the user, sorted by name.
+    @Published private(set) var layouts: [SavedLayout] = []
+
+    /// The window's dialogs besides `conflict` and `errorMessage`, and the open panel. Held here rather than
+    /// in the view so that the menu commands can see them: see `isAskingUser`.
+    @Published var dialogs = Dialogs()
+
+    /// True while a dialog, sheet or panel of the app is up. The menu commands that edit the Dock are then
+    /// off and drop their keys: AppKit offers a key to the main menu before the text field or panel that has
+    /// focus, and a disabled item still swallows its key. Derived from the very state that presents the
+    /// dialogs, it can't be left on once they are gone.
+    var isAskingUser: Bool {
+        dialogs.isPresenting || conflict || errorMessage != nil
+    }
+
+    /// Date of the backups. Replaced in tests, to make several backups in the same second or far apart.
+    var now: () -> Date = { Date() }
+    /// Replaced in tests, which must not fill the user's Trash.
+    var moveToTrash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+
+    private let store: any DockStore
+    private let archive: DockArchive
     /// Fingerprint of the Dock as it was last read or written.
     private var loadedFingerprint: [[String]] = []
+
+    private let openApps: () -> [URL]
+    private var openAppURLs: [URL] = []
+    private var recentApps: [[String: Any]] = []
+    private var appearance = DockAppearance()
+    private var workspaceObservers: [NSObjectProtocol] = []
 
     /// What tells two editing states apart: the order of the tiles and the size of the spacers.
     private struct Mark: Equatable {
@@ -127,53 +186,81 @@ final class DockModel: ObservableObject {
     private var undoStack: [Snapshot] = []
     private var redoStack: [Snapshot] = []
 
-    init(demo: Bool = false) {
+    /// `supportDirectory` holds the backups and the saved layouts. `openApps` lists the open apps;
+    /// none by default, so that the tests do not depend on what is running.
+    init(store: any DockStore, supportDirectory: URL, demo: Bool = false, openApps: @escaping () -> [URL] = { [] }) {
+        self.store = store
+        archive = DockArchive(directory: supportDirectory)
         self.demo = demo
+        self.openApps = openApps
+        archive.migrateLegacyBackup()
         reload()
+        let center = NSWorkspace.shared.notificationCenter
+        workspaceObservers = [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification]
+            .map { name in
+                center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                    self?.refreshTransientApps()
+                }
+            }
+    }
+
+    deinit {
+        workspaceObservers.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
+    }
+
+    /// The real Dock, or in demo mode a sample one with its files in a temporary directory,
+    /// away from the real backups.
+    convenience init(demo: Bool = false) {
+        if demo {
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("SpaceDock-demo-\(UUID().uuidString)", isDirectory: true)
+            self.init(store: DemoDockStore(), supportDirectory: directory, demo: true)
+        } else {
+            let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("SpaceDock", isDirectory: true)
+            self.init(store: SystemDockStore(), supportDirectory: directory, openApps: TransientApp.openAppURLs)
+        }
     }
 
     // MARK: - Reading / writing
 
     func reload() {
-        CFPreferencesAppSynchronize(domain)
-        let rawApps = readRaw(.apps)
-        let rawOthers = readRaw(.others)
+        appearance = store.appearance()
+        edge = appearance.edge
+        recentApps = store.recentApps()
+        openAppURLs = openApps()
+        let rawApps = store.tiles(in: .apps)
+        let rawOthers = store.tiles(in: .others)
         apps = rawApps.map { DockTile(raw: $0) }
         others = rawOthers.map { DockTile(raw: $0) }
         loadedFingerprint = Self.fingerprint(apps: rawApps, others: rawOthers)
         loadedMarks = marks
         undoStack.removeAll()
         redoStack.removeAll()
-        selection = nil
+        selection = []
         conflict = false
         didChange()
-        hasBackup = !demo && FileManager.default.fileExists(atPath: backupURL(named: "backup-last").path)
+        refreshBackups()
+        refreshLayouts()
     }
 
-    private func readRaw(_ section: DockSection) -> [[String: Any]] {
-        if demo { return Self.demoDock(section) }
-        return CFPreferencesCopyAppValue(section.key as CFString, domain) as? [[String: Any]] ?? []
+    /// Called when an app launches or quits: the open and recent apps are read again,
+    /// leaving the edits and their history alone.
+    func refreshTransientApps() {
+        recentApps = store.recentApps()
+        openAppURLs = openApps()
+        updateTransientApps()
     }
 
-    /// Sample Dock of the demo mode: a few apps that ship with macOS.
-    private static func demoDock(_ section: DockSection) -> [[String: Any]] {
-        let paths: [String]
-        switch section {
-        case .apps:
-            paths = ["/Applications/Safari.app"]
-                + ["Messages", "Mail", "Maps", "Photos", "FaceTime", "Music", "System Settings"]
-                    .map { "/System/Applications/\($0).app" }
-        case .others:
-            paths = ["/Applications"]
-        }
-        // Safari is a symbolic link in /Applications: unresolved, its icon carries an alias badge.
-        return paths.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
-            .filter { FileManager.default.fileExists(atPath: $0) }.map {
-            [
-                "tile-type": section == .apps ? "file-tile" : "directory-tile",
-                "tile-data": ["file-data": ["_CFURLString": $0, "_CFURLStringType": 0]],
-            ]
-        }
+    /// Computed against the apps the editor pins, so the preview shows the Dock as it will be once applied.
+    /// Apps already listed keep their tile, and so their place in the preview's animations.
+    private func updateTransientApps() {
+        let entries = TransientApp.entries(
+            pinned: apps + others, open: openAppURLs, recents: recentApps, appearance: appearance
+        )
+        guard entries != transientApps.map(\.entry) else { return }
+        let known = Dictionary(transientApps.map { ($0.entry.url, $0.tile) }, uniquingKeysWith: { first, _ in first })
+        transientApps = entries.map { TransientApp(entry: $0, tile: known[$0.url] ?? DockTile(fileURL: $0.url)) }
     }
 
     /// Order, type and target of the tiles. Whole dictionaries are not compared:
@@ -184,60 +271,14 @@ final class DockModel: ObservableObject {
 
     /// True if the Dock was modified elsewhere since it was last loaded.
     func dockChangedSinceLoad() -> Bool {
-        CFPreferencesAppSynchronize(domain)
-        return Self.fingerprint(apps: readRaw(.apps), others: readRaw(.others)) != loadedFingerprint
-    }
-
-    private static func failure(_ code: Int, _ message: String) -> NSError {
-        NSError(domain: "SpaceDock", code: code, userInfo: [NSLocalizedDescriptionKey: message])
-    }
-
-    private func setPreferences(apps: CFPropertyList?, others: CFPropertyList?) throws {
-        CFPreferencesSetAppValue(DockSection.apps.key as CFString, apps, domain)
-        CFPreferencesSetAppValue(DockSection.others.key as CFString, others, domain)
-        guard CFPreferencesAppSynchronize(domain) else {
-            throw Self.failure(1, "Couldn't write the Dock preferences.")
-        }
-    }
-
-    private func restartDock() throws {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
-        process.arguments = ["Dock"]
-        do {
-            try process.run()
-        } catch {
-            throw Self.failure(3, "Couldn't restart the Dock: \(error.localizedDescription)")
-        }
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw Self.failure(3, "Couldn't restart the Dock (killall exited with code \(process.terminationStatus)).")
-        }
-    }
-
-    /// Writes the preferences, then restarts the Dock. On failure, the preferences are put back
-    /// as they were, so they still match the Dock that is running.
-    private func write(apps: [[String: Any]], others: [[String: Any]]) throws {
-        let previousApps = CFPreferencesCopyAppValue(DockSection.apps.key as CFString, domain)
-        let previousOthers = CFPreferencesCopyAppValue(DockSection.others.key as CFString, domain)
-        do {
-            try setPreferences(apps: apps as CFArray, others: others as CFArray)
-            try restartDock()
-        } catch let cause {
-            do {
-                try setPreferences(apps: previousApps, others: previousOthers)
-            } catch {
-                throw Self.failure(4, "\(cause.localizedDescription) The preferences couldn't be put back as they were: use Restore Last Backup.")
-            }
-            throw Self.failure(5, "\(cause.localizedDescription) Nothing was changed.")
-        }
+        Self.fingerprint(apps: store.tiles(in: .apps), others: store.tiles(in: .others)) != loadedFingerprint
     }
 
     /// Writes the layout to the Dock preferences, then restarts the Dock.
     /// Without `force`, refuses to overwrite a Dock modified elsewhere since it was loaded.
     func apply(force: Bool = false) {
         guard !demo else {
-            errorMessage = "Demo mode: the Dock is not modified."
+            errorMessage = String(localized: "Demo mode: the Dock is not modified.")
             return
         }
         if !force, dockChangedSinceLoad() {
@@ -245,71 +286,104 @@ final class DockModel: ObservableObject {
             return
         }
         do {
-            try saveBackup()
+            let backup = try saveBackup()
             let rawApps = apps.map(\.raw)
             let rawOthers = others.map(\.raw)
-            try write(apps: rawApps, others: rawOthers)
+            try store.write(apps: rawApps, others: rawOthers)
             loadedFingerprint = Self.fingerprint(apps: rawApps, others: rawOthers)
             loadedMarks = marks
             didChange()
-            hasBackup = true
+            archive.pruneBackups(keeping: backup)
         } catch {
             errorMessage = error.localizedDescription
         }
+        refreshBackups()
     }
 
-    /// Puts the Dock back as it was before the last apply.
-    /// The current state takes the place of the backup: restoring a second time brings it back.
-    func restoreLastBackup() {
+    /// Puts the Dock back as it was in `backup`. The current state is backed up first,
+    /// so that the restore itself can be undone from the history.
+    func restore(_ backup: DockBackup) {
         guard !demo else { return }
         do {
-            let url = backupURL(named: "backup-last")
-            let data = try Data(contentsOf: url)
-            let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
-            guard let dict = plist as? [String: Any],
-                  let apps = dict[DockSection.apps.key] as? [[String: Any]],
-                  let others = dict[DockSection.others.key] as? [[String: Any]] else {
-                throw Self.failure(2, "The backup can't be read.")
+            guard let saved = DockArchive.read(backup.url) else {
+                throw NSError(spaceDock: 2, String(localized: "The backup can't be read."))
             }
-            try saveBackup()
-            do {
-                try write(apps: apps, others: others)
-            } catch {
-                // Restore failed: put back the backup that was just replaced.
-                try? data.write(to: url, options: .atomic)
-                throw error
-            }
+            let backup = try saveBackup()
+            try store.write(apps: saved.apps, others: saved.others)
+            archive.pruneBackups(keeping: backup)
             reload()
         } catch {
             errorMessage = error.localizedDescription
+            refreshBackups()
         }
+    }
+
+    // MARK: - Layouts
+
+    /// True if saving under `input` would replace a layout.
+    func layoutExists(named input: String) -> Bool {
+        guard let name = DockArchive.layoutName(from: input) else { return false }
+        return FileManager.default.fileExists(atPath: archive.layoutURL(named: name).path)
+    }
+
+    /// Saves what the editor shows, unapplied changes included, replacing any layout of that name.
+    func saveLayout(named input: String) {
+        guard let name = DockArchive.layoutName(from: input) else {
+            errorMessage = String(localized: "A layout needs a name.")
+            return
+        }
+        do {
+            try archive.saveLayout((apps.map(\.raw), others.map(\.raw)), named: name)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        refreshLayouts()
+    }
+
+    /// Replaces the contents of the editor with a saved layout, as a single edit that can be undone.
+    /// Like any edit, it reaches the Dock only once applied.
+    func loadLayout(_ layout: SavedLayout) {
+        guard let saved = DockArchive.read(layout.url) else {
+            errorMessage = String(localized: "The layout “\(layout.name)” can't be read.")
+            refreshLayouts()
+            return
+        }
+        edit {
+            apps = saved.apps.map { DockTile(raw: $0) }
+            others = saved.others.map { DockTile(raw: $0) }
+        }
+    }
+
+    /// Moves the layout to the Trash, from where it can still be recovered. In demo mode it is only a temporary
+    /// file, which has no business in the user's Trash: it is just removed.
+    func deleteLayout(_ layout: SavedLayout) {
+        do {
+            if demo {
+                try FileManager.default.removeItem(at: layout.url)
+            } else {
+                try moveToTrash(layout.url)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        refreshLayouts()
     }
 
     // MARK: - Backup
 
-    private var backupDirectory: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SpaceDock", isDirectory: true)
+    /// Saves the Dock as it is now, which is not what the editor shows if there are unapplied changes.
+    private func saveBackup() throws -> URL {
+        try archive.saveBackup((store.tiles(in: .apps), store.tiles(in: .others)), at: now())
     }
 
-    private func backupURL(named name: String) -> URL {
-        backupDirectory.appendingPathComponent("\(name).plist")
+    private func refreshBackups() {
+        backups = archive.backups()
+        originalBackup = archive.original()
+        hasBackup = !backups.isEmpty || originalBackup != nil
     }
 
-    private func saveBackup() throws {
-        CFPreferencesAppSynchronize(domain)
-        let current: [String: Any] = [
-            DockSection.apps.key: readRaw(.apps),
-            DockSection.others.key: readRaw(.others),
-        ]
-        let data = try PropertyListSerialization.data(fromPropertyList: current, format: .xml, options: 0)
-        try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
-        try data.write(to: backupURL(named: "backup-last"), options: .atomic)
-        // The very first backup is kept aside and never overwritten.
-        let original = backupURL(named: "backup-original")
-        if !FileManager.default.fileExists(atPath: original.path) {
-            try data.write(to: original, options: .atomic)
-        }
+    private func refreshLayouts() {
+        layouts = archive.layouts()
     }
 
     // MARK: - Editing
@@ -353,9 +427,14 @@ final class DockModel: ObservableObject {
         dirty = marks != loadedMarks
         canUndo = !undoStack.isEmpty
         canRedo = !redoStack.isEmpty
-        if let selection, section(of: selection) == nil {
-            self.selection = nil
+        let remaining = selection.filter { section(of: $0) != nil }
+        if remaining != selection {
+            selection = remaining
         }
+        if let selectionAnchor, section(of: selectionAnchor) == nil {
+            self.selectionAnchor = nil
+        }
+        updateTransientApps()
     }
 
     func undo() {
@@ -380,7 +459,7 @@ final class DockModel: ObservableObject {
         edit {
             mutate(section) { $0.insert(tile, at: min(max(index, 0), $0.count)) }
         }
-        selection = tile.id
+        select(tile.id)
     }
 
     /// Inserts a spacer right before or right after an item.
@@ -390,10 +469,10 @@ final class DockModel: ObservableObject {
         insertSpacer(kind, in: section, at: after ? index + 1 : index)
     }
 
-    /// Adds a spacer after the selected item, or at the end of the apps if nothing is selected.
+    /// Adds a spacer after the last selected item, or at the end of the apps if nothing is selected.
     func addSpacer(_ kind: TileKind) {
-        if let selection, section(of: selection) != nil {
-            insertSpacer(kind, nextTo: selection, after: true)
+        if let last = selectedTiles.last {
+            insertSpacer(kind, nextTo: last.id, after: true)
         } else {
             insertSpacer(kind, in: .apps, at: apps.count)
         }
@@ -411,34 +490,173 @@ final class DockModel: ObservableObject {
         }
     }
 
-    /// Moves an item to `section`, at position `index` counted without the item itself.
+    /// Moves tiles, in the given order, to `section` at position `index` counted without them.
     /// Only spacers can change section.
-    func move(_ id: UUID, to section: DockSection, at index: Int) {
-        guard let from = self.section(of: id),
-              let tile = tiles(in: from).first(where: { $0.id == id }),
-              from == section || tile.kind != .item else { return }
+    func move(_ ids: [UUID], to section: DockSection, at index: Int) {
+        let all = apps + others
+        let moving = ids.compactMap { id in all.first { $0.id == id } }
+        guard !moving.isEmpty, moving.count == ids.count,
+              moving.allSatisfy({ $0.kind != .item || self.section(of: $0.id) == section }) else { return }
+        let movingIDs = Set(ids)
         edit {
-            mutate(from) { $0.removeAll { $0.id == id } }
-            mutate(section) { $0.insert(tile, at: min(max(index, 0), $0.count)) }
+            apps.removeAll { movingIDs.contains($0.id) }
+            others.removeAll { movingIDs.contains($0.id) }
+            mutate(section) { $0.insert(contentsOf: moving, at: min(max(index, 0), $0.count)) }
         }
     }
 
-    func remove(_ id: UUID) {
-        guard let section = section(of: id) else { return }
+    /// Removes tiles from both sections, as one edit.
+    func remove(_ ids: Set<UUID>) {
         edit {
-            mutate(section) { $0.removeAll { $0.id == id } }
+            apps.removeAll { ids.contains($0.id) }
+            others.removeAll { ids.contains($0.id) }
         }
     }
 
     func removeSelection() {
-        if let selection { remove(selection) }
+        remove(selection)
     }
 
+    /// Moves the selected tiles of each section by `offset` positions, as a block that keeps its order.
+    /// A section stops as soon as one of its selected tiles reaches the edge.
     func moveSelection(by offset: Int) {
-        guard let selection, let section = section(of: selection),
-              let from = tiles(in: section).firstIndex(where: { $0.id == selection }) else { return }
-        let to = from + offset
-        guard tiles(in: section).indices.contains(to) else { return }
-        move(selection, to: section, at: to)
+        let step = offset < 0 ? -1 : 1
+        edit {
+            for section in [DockSection.apps, .others] {
+                mutate(section) { tiles in
+                    for _ in 0..<abs(offset) {
+                        guard Self.shift(&tiles, selected: selection, by: step) else { break }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Moves every selected tile one position in the direction of `step` (-1 or 1).
+    /// Returns false, without changing anything, if a selected tile is already at the edge.
+    private static func shift(_ tiles: inout [DockTile], selected: Set<UUID>, by step: Int) -> Bool {
+        let order = step < 0 ? Array(tiles.indices) : tiles.indices.reversed()
+        guard let edge = order.first, !selected.contains(tiles[edge].id) else { return false }
+        // Walking from the edge, each selected tile swaps with the unselected one in front of it:
+        // a run of selected tiles moves as a whole, and the tile it passes ends up behind it.
+        for index in order.dropFirst()
+        where selected.contains(tiles[index].id) && !selected.contains(tiles[index + step].id) {
+            tiles.swapAt(index, index + step)
+        }
+        return true
+    }
+
+    var hasSpacers: Bool {
+        (apps + others).contains { $0.kind != .item }
+    }
+
+    /// Removes every spacer and small spacer of both sections, as one edit.
+    func removeAllSpacers() {
+        edit {
+            apps.removeAll { $0.kind != .item }
+            others.removeAll { $0.kind != .item }
+        }
+    }
+
+    // MARK: - Adding files
+
+    /// Adds files as one edit. The tiles that belong to `section` go at position `index`;
+    /// the others (an app dropped among the folders, for instance) go at the end of their own section.
+    func add(_ urls: [URL], in section: DockSection, at index: Int) {
+        add(urls) { $0 == section ? index : nil }
+    }
+
+    /// Adds files as one edit, after the last selected tile of their section, or at the end of it.
+    func add(_ urls: [URL]) {
+        add(urls) { section in
+            self.tiles(in: section).lastIndex { self.selection.contains($0.id) }.map { $0 + 1 }
+        }
+    }
+
+    /// Pins an open or recent app at the end of the apps, as one edit.
+    func keep(_ app: TransientApp) {
+        add([app.entry.url], in: .apps, at: apps.count)
+    }
+
+    /// True if the file already has a tile, whatever form its path was written in.
+    func contains(_ fileURL: URL) -> Bool {
+        let target = DockTile.target(ofFile: fileURL)
+        return (apps + others).contains { $0.kind == .item && $0.target == target }
+    }
+
+    /// Inserts a tile per file in the section it belongs to, at the position `index` gives
+    /// (nil: the end), then selects the new tiles. A file already in the Dock is not added twice:
+    /// its tile is selected instead.
+    private func add(_ urls: [URL], at index: (DockSection) -> Int?) {
+        var known = Dictionary(
+            (apps + others).filter { $0.kind == .item }.map { ($0.target, $0.id) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var added: [DockSection: [DockTile]] = [:]
+        var selected: Set<UUID> = []
+        for url in urls {
+            let tile = DockTile(fileURL: url)
+            if let existing = known[tile.target] {
+                selected.insert(existing)
+                continue
+            }
+            known[tile.target] = tile.id
+            added[DockTile.section(for: url), default: []].append(tile)
+            selected.insert(tile.id)
+        }
+        edit {
+            for (section, tiles) in added {
+                let position = index(section) ?? self.tiles(in: section).count
+                mutate(section) { $0.insert(contentsOf: tiles, at: min(max(position, 0), $0.count)) }
+            }
+        }
+        selection = selected
+        selectionAnchor = nil
+    }
+
+    // MARK: - Selection
+
+    enum SelectionChange {
+        /// The tile alone (click).
+        case replace
+        /// The tile is added, or taken out if it was selected (⌘-click).
+        case toggle
+        /// Every tile from the last one clicked to this one, in display order, is added (⇧-click).
+        case extend
+    }
+
+    /// Last tile clicked: where ⇧-click extends the selection from.
+    private var selectionAnchor: UUID?
+
+    /// Selected tiles in display order: apps, then others.
+    var selectedTiles: [DockTile] {
+        (apps + others).filter { selection.contains($0.id) }
+    }
+
+    func select(_ id: UUID, _ change: SelectionChange = .replace) {
+        guard section(of: id) != nil else { return }
+        switch change {
+        case .replace:
+            selection = [id]
+        case .toggle:
+            if selection.contains(id) {
+                selection.remove(id)
+            } else {
+                selection.insert(id)
+            }
+        case .extend:
+            let order = (apps + others).map(\.id)
+            if let selectionAnchor, let from = order.firstIndex(of: selectionAnchor), let to = order.firstIndex(of: id) {
+                selection.formUnion(order[min(from, to)...max(from, to)])
+            } else {
+                selection = [id]
+            }
+        }
+        selectionAnchor = id
+    }
+
+    func deselectAll() {
+        selection = []
+        selectionAnchor = nil
     }
 }

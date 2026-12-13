@@ -2,7 +2,7 @@
 
 # SpaceDock
 
-A Dock editor for macOS: add empty spaces between icons, rearrange and remove items, and preview the result before applying it.
+A Dock editor for macOS: add empty spaces between icons, add, rearrange and remove items, and preview the result before applying it.
 
 <p align="center"><a href="https://github.com/johnnypierre/SpaceDock/releases/latest/download/SpaceDock.dmg"><img src="Assets/download-button.svg" width="260" alt="Download SpaceDock for macOS"></a></p>
 
@@ -10,16 +10,22 @@ A Dock editor for macOS: add empty spaces between icons, rearrange and remove it
 
 ## Features
 
-- Preview of your current Dock: apps first, then folders and files.
+- Preview of your current Dock, where it actually is: at the bottom, or down the left or right edge. Apps first, then folders and files.
+- Open apps that are not kept in the Dock, and recent apps if the Dock shows them, appear dimmed after your apps. Right-click one and choose Keep in Dock to add it.
 - Spacer tray: drag a spacer or a small spacer into the Dock, which opens up under the pointer as you move. Clicking a block adds it after the selected item.
+- Add apps, folders and files with the **+** button, with Edit → Add Apps or Folders…, or by dragging them from the Finder onto the preview. Something already in the Dock is selected instead of being added twice.
 - Rearrange by dragging any item. Apps and folders stay in their own section; spacers go anywhere.
-- Remove an item by dragging it out of the Dock.
+- Select several items with ⌘-click or ⇧-click, then drag, move or remove them together.
+- Remove an item by dragging it out of the Dock. Edit → Remove All Spacers clears every spacer in one step.
 - Right-click an item to add a spacer or a small spacer right after it. On a spacer, the menu also converts it to a small spacer, and back.
 - Undo and redo (⌘Z and ⇧⌘Z).
-- Everything can also be done from the keyboard through the Edit menu: ← and → move the selected item, ⌫ removes it.
+- Everything can also be done from the keyboard through the Edit menu: ← and → (↑ and ↓ when the Dock is on the side) move the selection, ⌫ removes it.
 - Nothing is written until you click **Apply**; the Dock then restarts.
-- Automatic backup before every write, and a Restore Last Backup button in the toolbar to go back.
+- Automatic backup before every write. The Restore Backup menu in the toolbar lists the 10 most recent backups by date, plus the Dock as it was before SpaceDock first changed it.
+- Saved layouts: save the layout shown under a name and load it back from the Layouts menu. Loading is an edit like any other: it can be undone, and reaches the Dock only when you click **Apply**.
 - A warning if the Dock was modified elsewhere since SpaceDock loaded it.
+- A notice when a newer version is available.
+- Available in English, French, German, Spanish, Italian, Brazilian Portuguese, Dutch, Japanese and Simplified Chinese, following the language of the system.
 
 ## Installation
 
@@ -50,12 +56,16 @@ Demo mode shows a sample Dock instead of yours and never writes anything:
 open SpaceDock.app --args --demo
 ```
 
-## Backups
+## Backups and layouts
 
 Before every write, SpaceDock saves the state of the Dock in `~/Library/Application Support/SpaceDock/`:
 
-- `backup-last.plist`: the state before the last write. Restore Last Backup puts it back and saves the current state in its place, so restoring a second time brings that state back.
-- `backup-original.plist`: the state before the very first write. This file is never overwritten.
+- `Backups/`: the state before each of the 10 most recent writes, one file per write, named after its date and time in UTC (for example `2026-12-13T22-15-04Z.plist`). Older backups are deleted. Restoring one first backs up the current state, so a restore can itself be undone from the same menu.
+- `backup-original.plist`: the state before the very first write, shown as Original Dock in the menu. This file is never overwritten or deleted.
+
+The `backup-last.plist` file of version 1.1 is moved into `Backups/` on first launch.
+
+Saved layouts are in `Layouts/`, one file per layout, in the same format. Deleting a layout moves its file to the Trash.
 
 To go back to the original state without the app:
 
@@ -64,21 +74,29 @@ defaults import com.apple.dock ~/Library/Application\ Support/SpaceDock/backup-o
 killall Dock
 ```
 
+Any backup or layout can be imported the same way.
+
 ## How it works
 
 SpaceDock reads and writes the `persistent-apps` and `persistent-others` keys of the `com.apple.dock` preferences, then restarts the Dock with `killall Dock`. Spacers are `spacer-tile` and `small-spacer-tile` tiles, which the Dock handles itself: no process runs in the background, and the spacers stay in place once SpaceDock is closed or deleted.
 
+At launch, at most once a day, SpaceDock asks GitHub whether a newer release exists: a single anonymous HTTPS request to `api.github.com`, and nothing else. Turn it off with SpaceDock → Automatically Check for Updates.
+
 ## Limitations
 
 - The app is ad hoc signed and not notarized, hence the Gatekeeper step at installation.
-- The interface is in English only.
-- Open apps that are not pinned and recent apps are not shown.
+- The translations were not reviewed by native speakers.
+- Open and recent apps are shown as SpaceDock reads them: their order and number may differ slightly from the real Dock. The Finder and the Trash are not shown.
 - The external-change warning compares the order, type and target of the items. A change to a stack's display settings made in the meantime is not detected and will be overwritten when you apply.
 - SpaceDock is developed on macOS 27. Earlier versions, from macOS 13 on, are untested.
 
 ## Development
 
-`swift run` starts the app without the bundle, and `swift run SpaceDock --demo` starts it in demo mode.
+`swift run` starts the app without the bundle, and `swift run SpaceDock --demo` starts it in demo mode. Without the bundle the interface is always in English.
+
+`swift test` runs the unit tests. They work on an in-memory Dock and temporary directories, never on the real Dock.
+
+The translations are in `Resources/<language>.lproj/Localizable.strings`, keyed by the English text of the sources; `build-app.sh` copies them into the app. A test fails if a language lacks a key or changes the arguments of one.
 
 The images in this README are regenerated from the repository root:
 

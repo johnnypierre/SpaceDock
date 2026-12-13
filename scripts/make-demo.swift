@@ -36,7 +36,8 @@ defer {
 if replay {
     // The app drives itself, captures its own window, then quits. It checks the result of the tour:
     // a non-zero status means the recording is not worth encoding.
-    let status = try run("SpaceDock.app/Contents/MacOS/SpaceDock", ["--demo-tour", frames.path])
+    // In English whatever the system language: the labels show in the recording, and the README is in English.
+    let status = try run("SpaceDock.app/Contents/MacOS/SpaceDock", ["-AppleLanguages", "(en)", "--demo-tour", frames.path])
     guard status == 0 else {
         fatalError("The tour failed (status \(status)), Assets/demo.gif is left as it was.")
     }

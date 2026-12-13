@@ -40,8 +40,9 @@ enum DemoTour {
     @MainActor
     private final class Tour {
         /// The apps section once the tour is over: a recording that ends otherwise is rejected.
+        /// Spacers go by their type, as their labels follow the system language.
         private static let expectedResult = [
-            "Safari", "Messages", "Mail", "Spacer", "Photos", "Maps", "FaceTime", "Spacer", "Music", "Small spacer",
+            "Safari", "Messages", "Mail", "spacer-tile", "Photos", "Maps", "FaceTime", "spacer-tile", "Music", "small-spacer-tile",
         ]
 
         let model: DockModel
@@ -93,7 +94,7 @@ enum DemoTour {
             if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
 
             guard recording else { return }
-            let result = model.apps.map(\.label)
+            let result = model.apps.map { $0.kind.tileType ?? $0.label }
             guard result == Self.expectedResult else {
                 DemoTour.fail("unexpected result: \(result).", code: 4)
             }

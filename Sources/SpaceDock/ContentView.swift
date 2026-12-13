@@ -1,23 +1,37 @@
 import AppKit
 import SwiftUI
 
+/// The questions the window asks, and the open panel of Add Apps or Folders.
+struct Dialogs {
+    var confirmRestore = false
+    var backupToRestore: DockBackup?
+    var layout = LayoutPrompts()
+    var confirmReload = false
+    var addingFiles = false
+
+    var isPresenting: Bool {
+        confirmRestore || layout.isPresenting || confirmReload || addingFiles
+    }
+}
+
 struct ContentView: View {
     @ObservedObject var model: DockModel
-    @State private var confirmRestore = false
-    @State private var confirmReload = false
 
     var body: some View {
         DockCanvas(model: model)
-            .frame(minWidth: 900, minHeight: 360)
             .toolbar { toolbar }
-            .confirmationDialog("Restore the last backup?", isPresented: $confirmRestore) {
-                Button("Restore and Restart Dock") { model.restoreLastBackup() }
+            .confirmationDialog(
+                model.dialogs.backupToRestore?.confirmationTitle ?? "",
+                isPresented: $model.dialogs.confirmRestore,
+                presenting: model.dialogs.backupToRestore
+            ) { backup in
+                Button("Restore and Restart Dock") { model.restore(backup) }
                 Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("The Dock will go back to how it was before the last apply. Its current state is backed up, so restoring again brings it back."
-                     + (model.dirty ? " Unapplied changes will be lost." : ""))
+            } message: { backup in
+                Text(backup.confirmationMessage(unappliedChanges: model.dirty))
             }
-            .confirmationDialog("Discard changes?", isPresented: $confirmReload) {
+            .layoutDialogs(model: model, prompts: $model.dialogs.layout)
+            .confirmationDialog("Discard changes?", isPresented: $model.dialogs.confirmReload) {
                 Button("Reload", role: .destructive) { model.reload() }
                 Button("Cancel", role: .cancel) {}
             } message: {
@@ -40,8 +54,8 @@ struct ContentView: View {
             }
     }
 
-    /// History on the left; on the right, the two occasional actions as icons, then Apply on its own
-    /// as the one prominent button.
+    /// History on the left; on the right, the occasional actions as icons (add, reload, restore, layouts),
+    /// then Apply on its own as the one prominent button.
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
@@ -60,25 +74,29 @@ struct ContentView: View {
             .disabled(!model.canRedo)
             .help("Redo the undone change")
         }
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                AddFilesPanel.show(adding: model)
+            } label: {
+                Label("Add Apps or Folders", systemImage: "plus")
+            }
+            .help("Add apps, folders or files to the Dock")
+        }
         ToolbarItemGroup(placement: .primaryAction) {
             Button {
-                if model.dirty { confirmReload = true } else { model.reload() }
+                if model.dirty { model.dialogs.confirmReload = true } else { model.reload() }
             } label: {
                 Label("Reload", systemImage: "arrow.clockwise")
             }
             .help("Reload the current Dock, discarding unapplied changes")
-            Button {
-                confirmRestore = true
-            } label: {
-                Label("Restore Last Backup", systemImage: "clock.arrow.circlepath")
+            RestoreMenu(model: model) {
+                model.dialogs.backupToRestore = $0
+                model.dialogs.confirmRestore = true
             }
-            .disabled(!model.hasBackup)
-            .help(model.hasBackup
-                  ? "Restore the Dock as it was before the last apply"
-                  : "No backup yet: one is saved each time you apply")
+            LayoutsMenu(model: model, prompts: $model.dialogs.layout)
         }
         if #available(macOS 26.0, *) {
-            // Keeps Apply out of the capsule shared by the two icons.
+            // Keeps Apply out of the capsule shared by the icons before it.
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
         ToolbarItem(placement: .primaryAction) {
@@ -112,13 +130,16 @@ private struct DockCanvas: View {
             let layout = interaction.layout(in: size)
             ZStack {
                 dock(layout)
-                ForEach(model.apps + model.others) { tile in
-                    tileView(tile, in: layout)
+                ForEach(model.transientApps) { app in
+                    transientView(app, in: layout)
                 }
-                tray(TrayLayout(in: size))
-                if let drag = interaction.drag, drag.tileID == nil {
+                ForEach(model.apps + model.others) { tile in
+                    tileView(tile, in: layout, canvas: size)
+                }
+                tray(interaction.tray(in: size))
+                if let drag = interaction.drag, case .new(let kind) = drag.payload {
                     // A spacer pulled from the tray: it follows the pointer until released.
-                    SpacerBlock(width: DockLayout.units(of: drag.kind) * layout.tileSize, height: layout.tileSize)
+                    SpacerBlock(kind: kind, tileSize: layout.tileSize, vertical: layout.edge.isVertical)
                         .shadow(color: .black.opacity(0.35), radius: 8, y: 4)
                         .position(drag.center)
                         .zIndex(1)
@@ -129,6 +150,7 @@ private struct DockCanvas: View {
             }
             .frame(width: size.width, height: size.height)
             .contentShape(Rectangle())
+            .onDrop(of: FileDrop.types, delegate: FileDrop(interaction: interaction, size: size))
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { interaction.pointerMoved(from: $0.startLocation, to: $0.location, in: size) }
@@ -137,6 +159,7 @@ private struct DockCanvas: View {
             .onAppear { DemoTour.canvasFrame = geo.frame(in: .global) }
             .onChange(of: geo.frame(in: .global)) { DemoTour.canvasFrame = $0 }
         }
+        .frame(minWidth: interaction.minimumSize.width, minHeight: interaction.minimumSize.height)
         .background(
             LinearGradient(
                 colors: [Color(red: 0.16, green: 0.22, blue: 0.42), Color(red: 0.45, green: 0.25, blue: 0.5)],
@@ -150,31 +173,42 @@ private struct DockCanvas: View {
 
     @ViewBuilder
     private func dock(_ layout: DockLayout) -> some View {
-        let radius = min(22, layout.bar.height * 0.28)
+        let radius = min(22, (layout.edge.isVertical ? layout.bar.width : layout.bar.height) * 0.28)
         RoundedRectangle(cornerRadius: radius)
             .fill(Color.white.opacity(0.18))
             .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(Color.white.opacity(0.3), lineWidth: 1))
             .frame(width: layout.bar.width, height: layout.bar.height)
             .position(x: layout.bar.midX, y: layout.bar.midY)
             .animation(Self.slide, value: layout.bar)
+        if let separator = layout.transientSeparator {
+            separatorLine(separator, vertical: layout.edge.isVertical)
+        }
         if let separator = layout.separator {
-            RoundedRectangle(cornerRadius: 1)
-                .fill(Color.white.opacity(0.4))
-                .frame(width: 1, height: separator.height - 14)
-                .position(x: separator.midX, y: separator.midY)
-                .animation(Self.slide, value: separator)
+            separatorLine(separator, vertical: layout.edge.isVertical)
         }
     }
 
-    private func tileView(_ tile: DockTile, in layout: DockLayout) -> some View {
-        let drag = interaction.drag.flatMap { $0.tileID == tile.id ? $0 : nil }
+    private func separatorLine(_ separator: CGRect, vertical: Bool) -> some View {
+        RoundedRectangle(cornerRadius: 1)
+            .fill(Color.white.opacity(0.4))
+            .frame(width: vertical ? separator.width - 14 : 1, height: vertical ? 1 : separator.height - 14)
+            .position(x: separator.midX, y: separator.midY)
+            .animation(Self.slide, value: separator)
+    }
+
+    private func tileView(_ tile: DockTile, in layout: DockLayout, canvas: CGSize) -> some View {
+        let drag = interaction.drag.flatMap { $0.tileIDs.contains(tile.id) ? $0 : nil }
         let frame = layout.frames[tile.id] ?? .zero
-        let center = drag?.center ?? CGPoint(x: frame.midX, y: frame.midY)
+        let center = drag?.center(of: tile.id, in: layout) ?? CGPoint(x: frame.midX, y: frame.midY)
         let leaving = drag != nil && drag?.target == nil
-        return TileView(tile: tile, size: layout.tileSize, selected: model.selection == tile.id)
+        // Under the tile, unless that runs off the bottom of the drawing area: a tile pulled off the end
+        // of a Dock on the side can come close to it.
+        let labelBelow = center.y + layout.tileSize / 2 + DockLayout.cellPadding + 32 <= canvas.height
+        return TileView(tile: tile, size: layout.tileSize, selected: model.selection.contains(tile.id), vertical: layout.edge.isVertical)
             .opacity(leaving ? 0.55 : 1)
-            .overlay(alignment: .bottom) {
-                if leaving {
+            .overlay(alignment: labelBelow ? .bottom : .top) {
+                // A single label for a group, under the pointer.
+                if leaving, drag?.grabbedID == tile.id {
                     Text("Remove")
                         .font(.caption2.weight(.semibold))
                         .foregroundColor(.white)
@@ -182,7 +216,7 @@ private struct DockCanvas: View {
                         .padding(.vertical, 2)
                         .background(Capsule().fill(Color.black.opacity(0.65)))
                         .fixedSize()
-                        .offset(y: 20)
+                        .offset(y: labelBelow ? 20 : -20)
                 }
             }
             .scaleEffect(drag == nil ? 1 : 1.08)
@@ -193,6 +227,29 @@ private struct DockCanvas: View {
             .zIndex(drag == nil ? 0 : 1)
             // The dragged item follows the pointer without delay; the others slide to their new place.
             .animation(drag == nil ? Self.slide : nil, value: center)
+    }
+
+    /// An open or recent app: dimmed, out of reach of the gesture, and only offered to be kept.
+    private func transientView(_ app: TransientApp, in layout: DockLayout) -> some View {
+        let frame = layout.frames[app.id] ?? .zero
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        return TileView(tile: app.tile, size: layout.tileSize, selected: false, vertical: layout.edge.isVertical)
+            .opacity(0.45)
+            .contextMenu {
+                Button("Keep in Dock") { model.keep(app) }
+            }
+            .help(Self.help(for: app))
+            .position(center)
+            .animation(Self.slide, value: center)
+    }
+
+    private static func help(for app: TransientApp) -> String {
+        switch app.entry.reason {
+        case .open:
+            return String(localized: "\(app.tile.label) is open but not kept in the Dock. Right-click to keep it.")
+        case .recent:
+            return String(localized: "\(app.tile.label) was used recently and is not kept in the Dock. Right-click to keep it.")
+        }
     }
 
     @ViewBuilder
@@ -225,7 +282,7 @@ private struct DockCanvas: View {
                     width: DockLayout.units(of: cell.kind) * TrayLayout.blockSize,
                     height: TrayLayout.blockSize
                 )
-                Text(cell.kind == .spacer ? "Spacer" : "Small spacer")
+                Text(verbatim: cell.kind.name)
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.85))
             }
@@ -242,6 +299,7 @@ private struct TileView: View {
     let tile: DockTile
     let size: CGFloat
     let selected: Bool
+    let vertical: Bool
 
     var body: some View {
         content
@@ -256,7 +314,7 @@ private struct TileView: View {
     private var content: some View {
         switch tile.kind {
         case .spacer, .smallSpacer:
-            SpacerBlock(width: DockLayout.units(of: tile.kind) * size, height: size)
+            SpacerBlock(kind: tile.kind, tileSize: size, vertical: vertical)
         case .item:
             if let icon = tile.icon {
                 Image(nsImage: icon)
@@ -277,6 +335,17 @@ private struct TileView: View {
 private struct SpacerBlock: View {
     let width: CGFloat
     let height: CGFloat
+
+    init(width: CGFloat, height: CGFloat) {
+        self.width = width
+        self.height = height
+    }
+
+    /// A spacer as the Dock lays it out: its length runs along the Dock.
+    init(kind: TileKind, tileSize: CGFloat, vertical: Bool) {
+        let length = DockLayout.units(of: kind) * tileSize
+        self.init(width: vertical ? tileSize : length, height: vertical ? length : tileSize)
+    }
 
     var body: some View {
         RoundedRectangle(cornerRadius: min(8, width * 0.3))

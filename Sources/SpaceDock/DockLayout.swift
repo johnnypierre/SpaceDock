@@ -1,9 +1,10 @@
 import CoreGraphics
 import Foundation
 
-/// Geometry of the preview: positions the Dock and its tiles in the drawing area.
+/// Geometry of the preview: positions the Dock and its tiles in the drawing area, along the edge
+/// the Dock sits on. "Along" is left to right at the bottom, top to bottom on the left or right.
 struct DockLayout {
-    /// A slot in the Dock: a tile, or the gap opened under the item being dragged (nil `id`).
+    /// A slot in the Dock: a tile, or part of the gap opened under the items being dragged (nil `id`).
     struct Slot {
         let id: UUID?
         let kind: TileKind
@@ -16,72 +17,119 @@ struct DockLayout {
     static let barPadding: CGFloat = 8
     static let separatorWidth: CGFloat = 13
     static let margin: CGFloat = 24
+    /// Thickness of the bar with tiles at their largest.
     static let maxBarHeight = maxTileSize + 2 * (cellPadding + barPadding)
 
+    let edge: DockEdge
     let tileSize: CGFloat
     let bar: CGRect
+    /// Between the apps and the folders.
     let separator: CGRect?
+    /// Before the open and recent apps, which sit between the pinned apps and the folders.
+    let transientSeparator: CGRect?
     let gap: CGRect?
     let frames: [UUID: CGRect]
 
-    init(apps: [Slot], others: [Slot], in size: CGSize) {
-        let slots = apps + others
-        let units = slots.reduce(0) { $0 + Self.units(of: $1.kind) }
-        let elements = slots.count + (others.isEmpty ? 0 : 1)
-        let fixed = 2 * Self.barPadding
-            + CGFloat(slots.count) * 2 * Self.cellPadding
-            + (others.isEmpty ? 0 : Self.separatorWidth)
-            + CGFloat(max(elements - 1, 0)) * Self.spacing
+    init(apps: [Slot], transient: [Slot] = [], others: [Slot], in size: CGSize, edge: DockEdge = .bottom) {
+        let (units, fixed) = Self.measure(apps: apps, transient: transient, others: others)
 
-        // Like the real Dock, tiles shrink when they don't all fit in the width.
+        // Like the real Dock, tiles shrink when they don't all fit along the edge.
+        let room = edge.isVertical ? size.height : size.width
         let fitting = units > 0
-            ? ((size.width - 2 * Self.margin - fixed) / units).rounded(.down)
+            ? ((room - 2 * Self.margin - fixed) / units).rounded(.down)
             : Self.maxTileSize
         let tileSize = min(Self.maxTileSize, max(Self.minTileSize, fitting))
-        let cellHeight = tileSize + 2 * Self.cellPadding
-        let barWidth = units * tileSize + fixed
-        let barHeight = cellHeight + 2 * Self.barPadding
-        let bar = CGRect(
-            x: (size.width - barWidth) / 2,
-            y: Self.barCenterY(in: size) - barHeight / 2,
-            width: barWidth, height: barHeight
-        )
+        let cellThickness = tileSize + 2 * Self.cellPadding
+        let length = units * tileSize + fixed
+        let thickness = cellThickness + 2 * Self.barPadding
+        let across: CGFloat
+        switch edge {
+        case .bottom: across = Self.barCenterY(in: size) - thickness / 2
+        case .left: across = Self.margin
+        case .right: across = size.width - Self.margin - thickness
+        }
+        func rect(along: CGFloat, across: CGFloat, length: CGFloat, thickness: CGFloat) -> CGRect {
+            edge.isVertical
+                ? CGRect(x: across, y: along, width: thickness, height: length)
+                : CGRect(x: along, y: across, width: length, height: thickness)
+        }
+        let start = (room - length) / 2
+        let bar = rect(along: start, across: across, length: length, thickness: thickness)
 
-        var x = bar.minX + Self.barPadding
-        let y = bar.minY + Self.barPadding
+        var position = start + Self.barPadding
+        let cellAcross = across + Self.barPadding
         var frames: [UUID: CGRect] = [:]
         var gap: CGRect?
-        var separator: CGRect?
         func place(_ slot: Slot) {
-            let width = Self.units(of: slot.kind) * tileSize + 2 * Self.cellPadding
-            let frame = CGRect(x: x, y: y, width: width, height: cellHeight)
+            let cellLength = Self.cellLength(of: slot.kind, tileSize: tileSize)
+            let frame = rect(along: position, across: cellAcross, length: cellLength, thickness: cellThickness)
             if let id = slot.id {
                 frames[id] = frame
             } else {
-                gap = frame
+                gap = gap.map { $0.union(frame) } ?? frame
             }
-            x = frame.maxX + Self.spacing
+            position += cellLength + Self.spacing
+        }
+        func separate() -> CGRect {
+            defer { position += Self.separatorWidth + Self.spacing }
+            return rect(along: position, across: cellAcross, length: Self.separatorWidth, thickness: cellThickness)
         }
         apps.forEach(place)
-        if !others.isEmpty {
-            separator = CGRect(x: x, y: y, width: Self.separatorWidth, height: cellHeight)
-            x += Self.separatorWidth + Self.spacing
-        }
+        let transientSeparator = transient.isEmpty ? nil : separate()
+        transient.forEach(place)
+        let separator = others.isEmpty ? nil : separate()
         others.forEach(place)
 
+        self.edge = edge
         self.tileSize = tileSize
         self.bar = bar
         self.separator = separator
+        self.transientSeparator = transientSeparator
         self.gap = gap
         self.frames = frames
     }
 
-    /// Width of a tile, in full tiles.
+    /// The length of the bar along the Dock: `units` tile sizes, plus `fixed`.
+    private static func measure(apps: [Slot], transient: [Slot], others: [Slot]) -> (units: CGFloat, fixed: CGFloat) {
+        let slots = apps + transient + others
+        let units = slots.reduce(0) { $0 + Self.units(of: $1.kind) }
+        let separators = (transient.isEmpty ? 0 : 1) + (others.isEmpty ? 0 : 1)
+        let elements = slots.count + separators
+        let fixed = 2 * barPadding
+            + CGFloat(slots.count) * 2 * cellPadding
+            + CGFloat(separators) * separatorWidth
+            + CGFloat(max(elements - 1, 0)) * spacing
+        return (units, fixed)
+    }
+
+    /// Room along the edge that the Dock needs with its tiles at their smallest, margins included.
+    static func minimumRoom(apps: [Slot], transient: [Slot], others: [Slot]) -> CGFloat {
+        let (units, fixed) = measure(apps: apps, transient: transient, others: others)
+        return units * minTileSize + fixed + 2 * margin
+    }
+
+    /// Length of a tile along the Dock, in full tiles.
     static func units(of kind: TileKind) -> CGFloat {
         kind == .smallSpacer ? 0.5 : 1
     }
 
-    /// The Dock and the tray form a group centered vertically in the drawing area.
+    static func cellLength(of kind: TileKind, tileSize: CGFloat) -> CGFloat {
+        units(of: kind) * tileSize + 2 * cellPadding
+    }
+
+    /// Offsets along the Dock of tiles placed one after the other, from the center of the row they form:
+    /// several dragged tiles follow the pointer as one row.
+    static func rowOffsets(of kinds: [TileKind], tileSize: CGFloat) -> [CGFloat] {
+        let lengths = kinds.map { cellLength(of: $0, tileSize: tileSize) }
+        let total = lengths.reduce(0, +) + CGFloat(max(lengths.count - 1, 0)) * spacing
+        var position = -total / 2
+        return lengths.map { length in
+            defer { position += length + spacing }
+            return position + length / 2
+        }
+    }
+
+    /// At the bottom, the Dock and the tray form a group centered vertically in the drawing area.
     static func barCenterY(in size: CGSize) -> CGFloat {
         let group = maxBarHeight + TrayLayout.gapBelowDock + TrayLayout.size.height
         return max(12, (size.height - group) / 2) + maxBarHeight / 2
@@ -89,16 +137,30 @@ struct DockLayout {
 
     /// Area where a dragged item is inserted into the Dock; beyond it, the item leaves the Dock.
     var dropZone: CGRect {
-        bar.insetBy(dx: -tileSize, dy: -tileSize * 0.6)
+        edge.isVertical
+            ? bar.insetBy(dx: -tileSize * 0.6, dy: -tileSize)
+            : bar.insetBy(dx: -tileSize, dy: -tileSize * 0.6)
     }
 
-    /// Insertion position among `ids` (the section without the dragged item) for an item centered at `x`.
-    func insertionIndex(at x: CGFloat, among ids: [UUID]) -> Int {
-        ids.filter { (frames[$0]?.midX ?? .infinity) < x }.count
+    /// Insertion position among `ids` (the section without the dragged item) for an item centered at `point`.
+    func insertionIndex(at point: CGPoint, among ids: [UUID]) -> Int {
+        let position = edge.along(point)
+        return ids.filter { id in frames[id].map { edge.along(CGPoint(x: $0.midX, y: $0.midY)) < position } ?? false }.count
+    }
+
+    /// The section a spacer dropped at `point` joins: the folders past the separator, or, when open
+    /// and recent apps sit between the two sections, past their middle.
+    func section(at point: CGPoint) -> DockSection {
+        guard let separator else { return .apps }
+        var boundary = edge.along(CGPoint(x: separator.midX, y: separator.midY))
+        if let transientSeparator {
+            boundary = (boundary + edge.along(CGPoint(x: transientSeparator.midX, y: transientSeparator.midY))) / 2
+        }
+        return edge.along(point) > boundary ? .others : .apps
     }
 }
 
-/// Tray: the box below the Dock from which new spacers are pulled.
+/// Tray: the box beside the Dock from which new spacers are pulled.
 struct TrayLayout {
     struct Cell: Identifiable {
         let kind: TileKind
@@ -114,9 +176,22 @@ struct TrayLayout {
     let frame: CGRect
     let cells: [Cell]
 
-    init(in size: CGSize) {
-        let top = DockLayout.barCenterY(in: size) + DockLayout.maxBarHeight / 2 + Self.gapBelowDock
-        let frame = CGRect(x: (size.width - Self.size.width) / 2, y: top, width: Self.size.width, height: Self.size.height)
+    /// Below a Dock at the bottom; beside a Dock on the left or right, centered in the room it leaves.
+    init(in size: CGSize, edge: DockEdge = .bottom) {
+        let origin: CGPoint
+        switch edge {
+        case .bottom:
+            let top = DockLayout.barCenterY(in: size) + DockLayout.maxBarHeight / 2 + Self.gapBelowDock
+            origin = CGPoint(x: (size.width - Self.size.width) / 2, y: top)
+        case .left, .right:
+            let dock = DockLayout.margin + DockLayout.maxBarHeight + Self.gapBelowDock
+            let minX = edge == .left ? dock : 0
+            origin = CGPoint(
+                x: minX + (size.width - dock - Self.size.width) / 2,
+                y: (size.height - Self.size.height) / 2
+            )
+        }
+        let frame = CGRect(origin: origin, size: Self.size)
         let inset: CGFloat = 8
         let cellWidth = (frame.width - 2 * inset) / 2
         self.frame = frame

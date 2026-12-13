@@ -12,25 +12,47 @@ final class DockInteraction: ObservableObject {
 
     struct Drag {
         enum Payload {
-            case tile(UUID)      // an item already in the Dock
-            case new(TileKind)   // a spacer pulled from the tray
+            case tiles([UUID], grabbed: UUID)   // items already in the Dock, in display order
+            case new(TileKind)                  // a spacer pulled from the tray
+            case files([DockSection])           // files from the Finder: the section of each one not yet in the Dock
         }
 
         let payload: Payload
         /// Where the gesture started, to recognize a drag left hanging.
         let origin: CGPoint
-        let kind: TileKind
-        /// Forced section: an app or a folder never changes section. Nil for a spacer.
+        /// The dragged tiles, drawn side by side; empty for files, which the system draws.
+        let kinds: [TileKind]
+        /// Forced section: an app or a folder never changes section. Nil for spacers.
         let home: DockSection?
-        /// Offset between the pointer and the center of the item when it was grabbed.
+        /// Offset between the pointer and the center of the dragged row when it was grabbed.
         let grab: CGSize
+        /// Center of the dragged row.
         var center: CGPoint
-        /// Where the item would land if released; nil outside the Dock.
+        /// Where the items would land if released; nil outside the Dock.
         var target: Target?
 
-        var tileID: UUID? {
-            if case .tile(let id) = payload { return id }
+        var tileIDs: [UUID] {
+            if case .tiles(let ids, _) = payload { return ids }
+            return []
+        }
+
+        /// The tile under the pointer.
+        var grabbedID: UUID? {
+            if case .tiles(_, let grabbed) = payload { return grabbed }
             return nil
+        }
+
+        /// What the gap opened in `section` is made of.
+        func gap(in section: DockSection) -> [TileKind] {
+            if case .files(let sections) = payload {
+                return sections.filter { $0 == section }.map { _ in .item }
+            }
+            return kinds
+        }
+
+        func center(of id: UUID, in layout: DockLayout) -> CGPoint? {
+            guard let index = tileIDs.firstIndex(of: id) else { return nil }
+            return layout.edge.moving(center, by: DockLayout.rowOffsets(of: kinds, tileSize: layout.tileSize)[index])
         }
     }
 
@@ -38,6 +60,8 @@ final class DockInteraction: ObservableObject {
     private static let dragThreshold: CGFloat = 4
 
     @Published private(set) var drag: Drag?
+    /// The modifier keys of a click. Replaced in tests, which must not depend on the keys held while they run.
+    var clickModifiers: () -> NSEvent.ModifierFlags = DockInteraction.currentClickModifiers
     private let model: DockModel
     private var resignObserver: NSObjectProtocol?
 
@@ -61,16 +85,50 @@ final class DockInteraction: ObservableObject {
     }
 
     private func layout(in size: CGSize, for drag: Drag?) -> DockLayout {
+        let dragged = Set(drag?.tileIDs ?? [])
         func slots(_ section: DockSection) -> [DockLayout.Slot] {
             var slots = model.tiles(in: section)
-                .filter { $0.id != drag?.tileID }
+                .filter { !dragged.contains($0.id) }
                 .map { DockLayout.Slot(id: $0.id, kind: $0.kind) }
             if let drag, let target = drag.target, target.section == section {
-                slots.insert(DockLayout.Slot(id: nil, kind: drag.kind), at: min(target.index, slots.count))
+                let gap = drag.gap(in: section).map { DockLayout.Slot(id: nil, kind: $0) }
+                slots.insert(contentsOf: gap, at: min(target.index, slots.count))
             }
             return slots
         }
-        return DockLayout(apps: slots(.apps), others: slots(.others), in: size)
+        // Open and recent apps take room, but never move: no gap opens among them.
+        let transient = model.transientApps.map { DockLayout.Slot(id: $0.id, kind: .item) }
+        return DockLayout(apps: slots(.apps), transient: transient, others: slots(.others), in: size, edge: model.edge)
+    }
+
+    /// The smallest drawing area, on the screen of the key window.
+    var minimumSize: CGSize {
+        func slots(_ tiles: [DockTile]) -> [DockLayout.Slot] {
+            tiles.map { DockLayout.Slot(id: $0.id, kind: $0.kind) }
+        }
+        let room = DockLayout.minimumRoom(
+            apps: slots(model.apps), transient: slots(model.transientApps.map(\.tile)), others: slots(model.others)
+        )
+        return Self.minimumSize(edge: model.edge, room: room, screenHeight: NSScreen.main?.visibleFrame.height)
+    }
+
+    /// Height of the title bar and toolbar above the drawing area: 66 points with the unified toolbar
+    /// on macOS 27, less on earlier versions, rounded up.
+    static let windowChrome: CGFloat = 72
+
+    /// At the bottom, the size the window has always had. On the side, enough height for every tile
+    /// at its smallest (`room`), as a Dock there runs down the height of the window, but no more than
+    /// the screen can show: past that, the bottom of the window would run off the screen. The tiles that
+    /// don't fit then overflow the drawing area, which beats a window that can't be seen whole.
+    static func minimumSize(edge: DockEdge, room: CGFloat, screenHeight: CGFloat?) -> CGSize {
+        guard edge.isVertical else { return CGSize(width: 900, height: 360) }
+        let height = max(560, room)
+        guard let screenHeight else { return CGSize(width: 640, height: height) }
+        return CGSize(width: 640, height: min(height, screenHeight - windowChrome))
+    }
+
+    func tray(in size: CGSize) -> TrayLayout {
+        TrayLayout(in: size, edge: model.edge)
     }
 
     // MARK: - Pointer
@@ -99,13 +157,13 @@ final class DockInteraction: ObservableObject {
         }
         self.drag = nil
         switch (drag.payload, drag.target) {
-        case (.tile(let id), let target?):
-            model.move(id, to: target.section, at: target.index)
-        case (.tile(let id), nil):
-            model.remove(id)
+        case (.tiles(let ids, _), let target?):
+            model.move(ids, to: target.section, at: target.index)
+        case (.tiles(let ids, _), nil):
+            model.remove(Set(ids))
         case (.new(let kind), let target?):
             model.insertSpacer(kind, in: target.section, at: target.index)
-        case (.new, nil):
+        case (.new, nil), (.files, _):
             break
         }
     }
@@ -119,33 +177,65 @@ final class DockInteraction: ObservableObject {
 
     private func click(at point: CGPoint, in size: CGSize) {
         if let tile = tile(at: point, in: layout(in: size, for: nil)) {
-            model.selection = tile.id
-        } else if let kind = TrayLayout(in: size).kind(at: point) {
+            model.select(tile.id, selectionChange())
+        } else if let kind = tray(in: size).kind(at: point) {
             model.addSpacer(kind)
         } else {
-            model.selection = nil
+            model.deselectAll()
         }
+    }
+
+    /// ⌘-click toggles a tile, ⇧-click extends the selection.
+    private func selectionChange() -> DockModel.SelectionChange {
+        let flags = clickModifiers()
+        if flags.contains(.command) { return .toggle }
+        if flags.contains(.shift) { return .extend }
+        return .replace
+    }
+
+    /// Read on the click itself rather than on the keyboard: the guided tour's fake events carry none,
+    /// whatever keys are down.
+    private static func currentClickModifiers() -> NSEvent.ModifierFlags {
+        if let event = NSApp.currentEvent, event.type == .leftMouseUp || event.type == .leftMouseDown {
+            return event.modifierFlags
+        }
+        return NSEvent.modifierFlags
     }
 
     private func beginDrag(at start: CGPoint, in size: CGSize) -> Drag? {
         let layout = layout(in: size, for: nil)
         if let tile = tile(at: start, in: layout), let frame = layout.frames[tile.id],
-           let section = model.section(of: tile.id),
-           let index = model.tiles(in: section).firstIndex(where: { $0.id == tile.id }) {
-            model.selection = tile.id
+           let section = model.section(of: tile.id) {
+            let tiles = draggedTiles(grabbing: tile, in: section)
+            let ids = tiles.map(\.id)
+            let kinds = tiles.map(\.kind)
+            // The dragged tiles close up into a row, the grabbed one staying under the pointer.
+            let offset = DockLayout.rowOffsets(of: kinds, tileSize: layout.tileSize)[ids.firstIndex(of: tile.id) ?? 0]
+            let center = layout.edge.moving(CGPoint(x: frame.midX, y: frame.midY), by: -offset)
             return Drag(
-                payload: .tile(tile.id), origin: start, kind: tile.kind,
-                home: tile.kind == .item ? section : nil,
-                grab: CGSize(width: start.x - frame.midX, height: start.y - frame.midY),
-                center: CGPoint(x: frame.midX, y: frame.midY),
-                // The gap first opens exactly where the item was.
-                target: Target(section: section, index: index)
+                payload: .tiles(ids, grabbed: tile.id), origin: start, kinds: kinds,
+                home: kinds.contains(.item) ? section : nil,
+                grab: CGSize(width: start.x - center.x, height: start.y - center.y),
+                center: center,
+                // The gap first opens where the dragged tiles were.
+                target: Target(section: section, index: model.tiles(in: section).prefix { !ids.contains($0.id) }.count)
             )
         }
-        if let kind = TrayLayout(in: size).kind(at: start) {
-            return Drag(payload: .new(kind), origin: start, kind: kind, home: nil, grab: .zero, center: start, target: nil)
+        if let kind = tray(in: size).kind(at: start) {
+            return Drag(payload: .new(kind), origin: start, kinds: [kind], home: nil, grab: .zero, center: start, target: nil)
         }
         return nil
+    }
+
+    /// The selected tiles move together when they are all in the section of the grabbed one;
+    /// otherwise the grabbed tile moves alone and becomes the selection, as with a single tile.
+    private func draggedTiles(grabbing tile: DockTile, in section: DockSection) -> [DockTile] {
+        let selected = model.selectedTiles
+        if model.selection.contains(tile.id), selected.allSatisfy({ model.section(of: $0.id) == section }) {
+            return selected
+        }
+        model.select(tile.id)
+        return [tile]
     }
 
     private func tile(at point: CGPoint, in layout: DockLayout) -> DockTile? {
@@ -154,15 +244,75 @@ final class DockInteraction: ObservableObject {
 
     private func target(for drag: Drag, in layout: DockLayout) -> Target? {
         guard layout.dropZone.contains(drag.center) else { return nil }
-        let section: DockSection
-        if let home = drag.home {
-            section = home
-        } else if let separator = layout.separator, drag.center.x > separator.midX {
-            section = .others
+        let section = drag.home ?? layout.section(at: drag.center)
+        let rest = model.tiles(in: section).map(\.id).filter { !drag.tileIDs.contains($0) }
+        return Target(section: section, index: layout.insertionIndex(at: drag.center, among: rest))
+    }
+
+    // MARK: - Files from the Finder
+
+    /// Files dragged from the Finder over the preview: the Dock opens a gap where they would go, as for
+    /// a spacer pulled from the tray. Returns false outside the Dock, where they can't be dropped.
+    func filesHovered(at location: CGPoint, in size: CGSize) -> Bool {
+        var drag: Drag
+        if let current = self.drag, case .files = current.payload {
+            drag = current
         } else {
-            section = .apps
+            drag = fileDrag(Self.draggedFileURLs(), at: location)
         }
-        let rest = model.tiles(in: section).map(\.id).filter { $0 != drag.tileID }
-        return Target(section: section, index: layout.insertionIndex(at: drag.center.x, among: rest))
+        drag.center = location
+        drag.target = target(for: drag, in: layout(in: size, for: nil))
+        self.drag = drag
+        return drag.target != nil
+    }
+
+    func filesExited() {
+        if let drag, case .files = drag.payload {
+            self.drag = nil
+        }
+    }
+
+    /// Adds the dropped files where the pointer is. When they belong to both sections, those of the
+    /// section under the pointer go there, and the others at the end of their own section.
+    func dropFiles(_ providers: [NSItemProvider], at location: CGPoint, in size: CGSize) -> Bool {
+        guard !providers.isEmpty, layout(in: size, for: nil).dropZone.contains(location) else {
+            filesExited()
+            return false
+        }
+        Task { @MainActor in
+            var urls: [URL] = []
+            for provider in providers {
+                if let url = await Self.fileURL(from: provider) { urls.append(url) }
+            }
+            filesExited()
+            let drop = fileDrag(urls, at: location)
+            guard !urls.isEmpty, let target = target(for: drop, in: layout(in: size, for: nil)) else { return }
+            model.add(urls, in: target.section, at: target.index)
+        }
+        return true
+    }
+
+    /// A drag of files, bound to a section when the files not yet in the Dock all belong to the same one.
+    /// Files already in the Dock open no gap: on drop, they are only selected.
+    private func fileDrag(_ urls: [URL], at location: CGPoint) -> Drag {
+        let sections = urls.filter { !model.contains($0) }.map(DockTile.section(for:))
+        let home = sections.first.flatMap { first in sections.allSatisfy { $0 == first } ? first : nil }
+        return Drag(payload: .files(sections), origin: location, kinds: [], home: home, grab: .zero, center: location, target: nil)
+    }
+
+    /// Files being dragged over the window, read from the drag pasteboard: their type decides the section,
+    /// and so where the gap opens, before they are dropped.
+    private static func draggedFileURLs() -> [URL] {
+        let objects = NSPasteboard(name: .drag).readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
+        return (objects as? [URL] ?? []).compactMap { ($0 as NSURL).filePathURL }
+    }
+
+    /// The Finder may hand over a file reference URL (file:///.file/id=…): it is turned into a path.
+    private static func fileURL(from provider: NSItemProvider) async -> URL? {
+        await withCheckedContinuation { continuation in
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                continuation.resume(returning: url.flatMap { ($0 as NSURL).filePathURL })
+            }
+        }
     }
 }

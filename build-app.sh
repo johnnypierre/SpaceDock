@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 APP="SpaceDock.app"
 # Fixed name, so the README can link to releases/latest/download/SpaceDock.dmg for every version.
 DMG="SpaceDock.dmg"
@@ -25,6 +25,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/SpaceDock" "$APP/Contents/MacOS/SpaceDock"
 cp "Assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+# One <language>.lproj per localization, English included: the system lists the languages the app has
+# by these directories, so an English user is never handed another language.
+cp -R Resources/*.lproj "$APP/Contents/Resources/"
 
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

@@ -5,6 +5,7 @@ let package = Package(
     name: "SpaceDock",
     platforms: [.macOS(.v13)],
     targets: [
-        .executableTarget(name: "SpaceDock", path: "Sources/SpaceDock")
+        .executableTarget(name: "SpaceDock", path: "Sources/SpaceDock"),
+        .testTarget(name: "SpaceDockTests", dependencies: ["SpaceDock"], path: "Tests/SpaceDockTests"),
     ]
 )
