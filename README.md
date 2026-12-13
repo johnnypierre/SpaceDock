@@ -4,10 +4,6 @@
 
 A Dock editor for macOS: add empty spaces between icons, rearrange and remove items, and preview the result before applying it.
 
-<p align="center"><img src="Assets/screenshot.png" width="900" alt="DockApp window: a spacer dragged from the tray slides into the Dock"></p>
-
-## Demo
-
 <p align="center"><img src="Assets/demo.gif" width="900" alt="Adding two spacers and a small spacer from the tray, moving an icon, then removing an icon by dragging it out of the Dock"></p>
 
 ## Features
