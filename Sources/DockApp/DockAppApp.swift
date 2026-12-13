@@ -2,13 +2,13 @@ import AppKit
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    /// Modèle unique, partagé par toutes les fenêtres et consulté avant de quitter.
+    /// Single model, shared by every window and checked before quitting.
     let model = DockModel(
         demo: CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--demo-tour")
     )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Nécessaire quand le binaire est lancé hors bundle (swift run).
+        // Needed when the binary runs outside a bundle (swift run).
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         if let flag = CommandLine.arguments.firstIndex(of: "--demo-tour") {
@@ -25,11 +25,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard model.dirty, !model.demo else { return .terminateNow }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "Quitter sans appliquer ?"
-        alert.informativeText = "Les modifications non appliquées au Dock seront perdues."
-        alert.addButton(withTitle: "Quitter")
-        alert.addButton(withTitle: "Annuler")
+        alert.messageText = "Quit without applying?"
+        alert.informativeText = "Changes not applied to the Dock will be lost."
+        alert.addButton(withTitle: "Quit")
+        alert.addButton(withTitle: "Cancel")
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+}
+
+/// Edit menu: everything done with the mouse in the preview can also be done from the keyboard.
+struct DockCommands: Commands {
+    @ObservedObject var model: DockModel
+
+    var body: some Commands {
+        CommandGroup(replacing: .undoRedo) {
+            Button("Undo") { model.undo() }
+                .keyboardShortcut("z", modifiers: .command)
+                .disabled(!model.canUndo)
+            Button("Redo") { model.redo() }
+                .keyboardShortcut("z", modifiers: [.command, .shift])
+                .disabled(!model.canRedo)
+        }
+        CommandGroup(after: .pasteboard) {
+            Divider()
+            Button("Add Spacer") { model.addSpacer(.spacer) }
+            Button("Add Small Spacer") { model.addSpacer(.smallSpacer) }
+            Divider()
+            Button("Move Left") { model.moveSelection(by: -1) }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+                .disabled(model.selection == nil)
+            Button("Move Right") { model.moveSelection(by: 1) }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+                .disabled(model.selection == nil)
+            Button("Remove from Dock") { model.removeSelection() }
+                .keyboardShortcut(.delete, modifiers: [])
+                .disabled(model.selection == nil)
+        }
     }
 }
 
@@ -42,5 +73,8 @@ struct DockAppApp: App {
             ContentView(model: appDelegate.model)
         }
         .windowResizability(.contentMinSize)
+        .commands {
+            DockCommands(model: appDelegate.model)
+        }
     }
 }

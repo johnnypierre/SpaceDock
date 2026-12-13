@@ -1,15 +1,15 @@
 #!/bin/bash
-# Compile DockApp en binaire universel, assemble DockApp.app et l'emballe dans un .dmg.
-# À lancer sur macOS 13+ avec Xcode.
+# Builds DockApp as a universal binary, assembles DockApp.app and packs it into a .dmg.
+# Run on macOS 13+ with Xcode.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.0.0"
+VERSION="1.1.0"
 APP="DockApp.app"
 DMG="DockApp-$VERSION.dmg"
 
-# Les Command Line Tools seuls ont échoué à compiler ce projet (CLT 27.2, macOS 27.3) :
-# si xcode-select pointe dessus et que Xcode.app est installé, on compile avec Xcode.
+# The Command Line Tools alone failed to build this project (CLT 27.2, macOS 27.3):
+# if xcode-select points to them and Xcode.app is installed, build with Xcode instead.
 XCODE_DEV="/Applications/Xcode.app/Contents/Developer"
 if [[ -z "${DEVELOPER_DIR:-}" && -d "$XCODE_DEV" \
       && "$(xcode-select -p 2>/dev/null)" == "/Library/Developer/CommandLineTools" ]]; then
@@ -31,6 +31,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleName</key><string>DockApp</string>
     <key>CFBundleDisplayName</key><string>DockApp</string>
     <key>CFBundleIdentifier</key><string>local.dockapp</string>
@@ -46,10 +47,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# Signature ad hoc : suffisante en local, mais Gatekeeper bloque l'app une fois téléchargée (voir le README).
+# Ad hoc signature: enough locally, but Gatekeeper blocks the app once downloaded (see the README).
 codesign --force --sign - "$APP"
 
-# Image disque : l'app à côté d'un raccourci vers /Applications, pour l'installer en la glissant dessus.
+# Disk image: the app next to a shortcut to /Applications, to install it by dragging it there.
 STAGING="$(mktemp -d)"
 trap 'rm -rf "$STAGING"' EXIT
 ditto "$APP" "$STAGING/$APP"
@@ -57,4 +58,4 @@ ln -s /Applications "$STAGING/Applications"
 rm -f "$DMG"
 hdiutil create -quiet -volname "DockApp" -srcfolder "$STAGING" -format UDZO "$DMG"
 
-echo "OK : $APP (lancer avec : open $APP) et $DMG"
+echo "OK: $APP (run with: open $APP) and $DMG"

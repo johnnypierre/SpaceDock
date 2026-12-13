@@ -1,8 +1,8 @@
-// Dessine l'icône de DockApp et écrit Assets/AppIcon.icns et Assets/icon.png.
-// À lancer depuis la racine du dépôt : swift scripts/make-icon.swift
+// Draws the DockApp icon and writes Assets/AppIcon.icns and Assets/icon.png.
+// Run from the repository root: swift scripts/make-icon.swift
 import AppKit
 
-/// Dessine l'icône sur une grille de 1024 points, mise à l'échelle vers `size` pixels.
+/// Draws the icon on a 1024-point grid, scaled to `size` pixels.
 func drawIcon(in ctx: CGContext, size: CGFloat) {
     let scale = size / 1024
     ctx.scaleBy(x: scale, y: scale)
@@ -23,13 +23,13 @@ func drawIcon(in ctx: CGContext, size: CGFloat) {
         ctx.restoreGState()
     }
 
-    // Corps : carré arrondi de 824 points centré, gabarit des icônes macOS.
+    // Body: a centered 824-point rounded square, the macOS icon template.
     let body = CGPath(
         roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824),
         cornerWidth: 185, cornerHeight: 185, transform: nil
     )
     ctx.saveGState()
-    // L'ombre n'est pas soumise à la transformation courante : on l'ajuste à la main.
+    // The shadow ignores the current transform: scale it by hand.
     ctx.setShadow(offset: CGSize(width: 0, height: -12 * scale), blur: 24 * scale,
                   color: CGColor(gray: 0, alpha: 0.35))
     ctx.addPath(body)
@@ -38,7 +38,7 @@ func drawIcon(in ctx: CGContext, size: CGFloat) {
     ctx.restoreGState()
     fillGradient(body, from: [0.20, 0.33, 0.72, 1], to: [0.56, 0.27, 0.62, 1], diagonal: true)
 
-    // Barre du Dock : deux tuiles séparées par un espace vide.
+    // Dock bar: two tiles separated by an empty space.
     let tile: CGFloat = 190, gap: CGFloat = 22, padding: CGFloat = 30
     let barWidth = 3 * tile + 2 * gap + 2 * padding
     let barHeight = tile + 2 * padding
@@ -58,7 +58,7 @@ func drawIcon(in ctx: CGContext, size: CGFloat) {
             y: bar.minY + padding, width: tile, height: tile
         )
         if index == 1 {
-            // L'espace vide, en pointillés comme dans l'aperçu de l'app.
+            // The empty space, dashed like in the app's preview.
             let slot = CGPath(roundedRect: rect.insetBy(dx: 8, dy: 8), cornerWidth: 38, cornerHeight: 38, transform: nil)
             ctx.addPath(slot)
             ctx.setStrokeColor(CGColor(gray: 1, alpha: 0.9))
@@ -112,6 +112,6 @@ iconutil.arguments = ["-c", "icns", iconset.path, "-o", assets.appendingPathComp
 try iconutil.run()
 iconutil.waitUntilExit()
 guard iconutil.terminationStatus == 0 else {
-    fatalError("iconutil a échoué (code \(iconutil.terminationStatus))")
+    fatalError("iconutil failed (code \(iconutil.terminationStatus))")
 }
-print("OK : Assets/AppIcon.icns, Assets/icon.png")
+print("OK: Assets/AppIcon.icns, Assets/icon.png")

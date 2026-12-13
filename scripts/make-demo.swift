@@ -1,57 +1,75 @@
-// Rejoue la visite guidée du mode démo et écrit Assets/screenshot.png et Assets/demo.gif.
-// À lancer depuis la racine du dépôt, après ./build-app.sh : swift scripts/make-demo.swift
+// Replays the guided tour of the demo mode and writes Assets/screenshot.png and Assets/demo.gif.
+// Run from the repository root, after ./build-app.sh: swift scripts/make-demo.swift
+// Do not touch the window during the tour: a real click interrupts the drag in progress.
+// With a directory as argument, reuses the frames it contains instead of replaying the tour.
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Image de la visite utilisée comme capture fixe : celle où un espace vient d'être ajouté et reste sélectionné.
-let screenshotFrame = 6
 let gifWidth = 900
-let frameDelay = 0.9
-let lastFrameDelay = 2.5
+/// Interval between two captures of the tour (see DemoTour.frameInterval).
+let frameInterval = 0.1
 
 let fileManager = FileManager.default
 let assets = URL(fileURLWithPath: "Assets", isDirectory: true)
-let frames = fileManager.temporaryDirectory.appendingPathComponent("DockApp-demo-\(UUID().uuidString)", isDirectory: true)
-try fileManager.createDirectory(at: frames, withIntermediateDirectories: true)
-defer { try? fileManager.removeItem(at: frames) }
+let frames: URL
 
-// L'app capture elle-même sa fenêtre à chaque étape, puis se ferme.
-let app = Process()
-app.executableURL = URL(fileURLWithPath: "DockApp.app/Contents/MacOS/DockApp")
-app.arguments = ["--demo-tour", frames.path]
-try app.run()
-app.waitUntilExit()
+if CommandLine.arguments.count > 1 {
+    frames = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+} else {
+    frames = fileManager.temporaryDirectory.appendingPathComponent("DockApp-demo-\(UUID().uuidString)", isDirectory: true)
+    try fileManager.createDirectory(at: frames, withIntermediateDirectories: true)
+    // The app drives itself, captures its own window, then quits.
+    let app = Process()
+    app.executableURL = URL(fileURLWithPath: "DockApp.app/Contents/MacOS/DockApp")
+    app.arguments = ["--demo-tour", frames.path]
+    try app.run()
+    app.waitUntilExit()
+}
+defer {
+    if CommandLine.arguments.count == 1 { try? fileManager.removeItem(at: frames) }
+}
 
 let images = try fileManager.contentsOfDirectory(at: frames, includingPropertiesForKeys: nil)
-    .filter { $0.pathExtension == "png" }
+    .filter { $0.lastPathComponent.hasPrefix("frame-") }
     .sorted { $0.lastPathComponent < $1.lastPathComponent }
-guard images.count > screenshotFrame else {
-    fatalError("La visite n'a produit que \(images.count) image(s).")
+let capture = frames.appendingPathComponent("screenshot.png")
+guard !images.isEmpty, fileManager.fileExists(atPath: capture.path) else {
+    fatalError("The tour did not produce its frames in \(frames.path).")
 }
 
 let screenshot = assets.appendingPathComponent("screenshot.png")
 try? fileManager.removeItem(at: screenshot)
-try fileManager.copyItem(at: images[screenshotFrame], to: screenshot)
+try fileManager.copyItem(at: capture, to: screenshot)
+
+// Consecutive identical captures become a single frame, shown for longer.
+var steps: [(url: URL, data: Data, delay: Double)] = []
+for url in images {
+    let data = try Data(contentsOf: url)
+    if let last = steps.last, last.data == data {
+        steps[steps.count - 1].delay += frameInterval
+    } else {
+        steps.append((url, data, frameInterval))
+    }
+}
 
 let gifURL = assets.appendingPathComponent("demo.gif")
-guard let gif = CGImageDestinationCreateWithURL(gifURL as CFURL, UTType.gif.identifier as CFString, images.count, nil) else {
-    fatalError("Impossible de créer \(gifURL.path).")
+guard let gif = CGImageDestinationCreateWithURL(gifURL as CFURL, UTType.gif.identifier as CFString, steps.count, nil) else {
+    fatalError("Couldn't create \(gifURL.path).")
 }
 CGImageDestinationSetProperties(gif, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
-for (index, url) in images.enumerated() {
+for step in steps {
     let options = [
         kCGImageSourceCreateThumbnailFromImageAlways: true,
         kCGImageSourceThumbnailMaxPixelSize: gifWidth,
     ] as CFDictionary
-    guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+    guard let source = CGImageSourceCreateWithData(step.data as CFData, nil),
           let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
-        fatalError("Image illisible : \(url.lastPathComponent)")
+        fatalError("Unreadable frame: \(step.url.lastPathComponent)")
     }
-    let delay = index == images.count - 1 ? lastFrameDelay : frameDelay
-    CGImageDestinationAddImage(gif, image, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary)
+    CGImageDestinationAddImage(gif, image, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: step.delay]] as CFDictionary)
 }
 guard CGImageDestinationFinalize(gif) else {
-    fatalError("Impossible d'écrire \(gifURL.path).")
+    fatalError("Couldn't write \(gifURL.path).")
 }
-print("OK : Assets/screenshot.png, Assets/demo.gif (\(images.count) images)")
+print("OK: Assets/screenshot.png, Assets/demo.gif (\(steps.count) frames from \(images.count) captures)")

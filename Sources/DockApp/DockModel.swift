@@ -2,9 +2,9 @@ import AppKit
 import Foundation
 
 enum TileKind {
-    case item          // application, dossier, fichier, URL
-    case spacer        // espace vide
-    case smallSpacer   // demi-espace vide
+    case item          // app, folder, file, URL
+    case spacer        // full-size empty space
+    case smallSpacer   // half-size empty space
 
     var tileType: String? {
         switch self {
@@ -16,24 +16,25 @@ enum TileKind {
 }
 
 struct DockTile: Identifiable {
-    let id = UUID()
-    /// Dictionnaire d'origine, réécrit tel quel dans les préférences du Dock.
+    let id: UUID
+    /// Original dictionary, written back unchanged to the Dock preferences.
     let raw: [String: Any]
     let kind: TileKind
     let label: String
     let icon: NSImage?
 
-    init(raw: [String: Any]) {
+    init(raw: [String: Any], id: UUID = UUID()) {
+        self.id = id
         self.raw = raw
         let type = raw["tile-type"] as? String ?? ""
         switch type {
         case "spacer-tile":
             kind = .spacer
-            label = "Espace vide"
+            label = "Spacer"
             icon = nil
         case "small-spacer-tile":
             kind = .smallSpacer
-            label = "Demi-espace vide"
+            label = "Small spacer"
             icon = nil
         default:
             kind = .item
@@ -42,7 +43,7 @@ struct DockTile: Identifiable {
             label = (data["file-label"] as? String)
                 ?? (data["label"] as? String)
                 ?? path.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent }
-                ?? "Élément"
+                ?? "Item"
             icon = path.map { NSWorkspace.shared.icon(forFile: $0) }
         }
     }
@@ -51,7 +52,20 @@ struct DockTile: Identifiable {
         DockTile(raw: ["tile-data": [String: Any](), "tile-type": kind.tileType ?? "spacer-tile"])
     }
 
-    /// Type et cible d'une tuile, pour comparer deux états du Dock.
+    /// The same spacer in the other size (spacer ↔ small spacer); nil for any other item.
+    func resized() -> DockTile? {
+        let other: TileKind
+        switch kind {
+        case .spacer: other = .smallSpacer
+        case .smallSpacer: other = .spacer
+        case .item: return nil
+        }
+        var raw = raw
+        raw["tile-type"] = other.tileType
+        return DockTile(raw: raw, id: id)
+    }
+
+    /// Type and target of a tile, used to compare two states of the Dock.
     static func identity(of raw: [String: Any]) -> String {
         let type = raw["tile-type"] as? String ?? ""
         let data = raw["tile-data"] as? [String: Any] ?? [:]
@@ -89,35 +103,50 @@ final class DockModel: ObservableObject {
     @Published var dirty = false
     @Published var errorMessage: String?
     @Published var hasBackup = false
-    /// Vrai quand le Dock a été modifié ailleurs depuis le chargement : à l'utilisateur de trancher.
+    /// True when the Dock was modified elsewhere since it was loaded: the user decides what to do.
     @Published var conflict = false
+    @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
 
-    var dragged: UUID?
-
-    /// Mode démo (`--demo`) : un Dock d'exemple remplace le vrai, et rien n'est jamais écrit.
+    /// Demo mode (`--demo`): a sample Dock replaces the real one, and nothing is ever written.
     let demo: Bool
 
     private let domain = "com.apple.dock" as CFString
-    /// Empreinte du Dock tel qu'il a été lu ou écrit en dernier.
+    /// Fingerprint of the Dock as it was last read or written.
     private var loadedFingerprint: [[String]] = []
+
+    /// What tells two editing states apart: the order of the tiles and the size of the spacers.
+    private struct Mark: Equatable {
+        let id: UUID
+        let kind: TileKind
+    }
+    private typealias Snapshot = (apps: [DockTile], others: [DockTile])
+
+    /// State last loaded or applied, to know whether there are unapplied changes.
+    private var loadedMarks: [[Mark]] = []
+    private var undoStack: [Snapshot] = []
+    private var redoStack: [Snapshot] = []
 
     init(demo: Bool = false) {
         self.demo = demo
         reload()
     }
 
-    // MARK: - Lecture / écriture
+    // MARK: - Reading / writing
 
     func reload() {
         CFPreferencesAppSynchronize(domain)
         let rawApps = readRaw(.apps)
         let rawOthers = readRaw(.others)
-        apps = rawApps.map(DockTile.init(raw:))
-        others = rawOthers.map(DockTile.init(raw:))
+        apps = rawApps.map { DockTile(raw: $0) }
+        others = rawOthers.map { DockTile(raw: $0) }
         loadedFingerprint = Self.fingerprint(apps: rawApps, others: rawOthers)
+        loadedMarks = marks
+        undoStack.removeAll()
+        redoStack.removeAll()
         selection = nil
-        dirty = false
         conflict = false
+        didChange()
         hasBackup = !demo && FileManager.default.fileExists(atPath: backupURL(named: "backup-last").path)
     }
 
@@ -126,7 +155,7 @@ final class DockModel: ObservableObject {
         return CFPreferencesCopyAppValue(section.key as CFString, domain) as? [[String: Any]] ?? []
     }
 
-    /// Dock d'exemple du mode démo : quelques applications livrées avec macOS.
+    /// Sample Dock of the demo mode: a few apps that ship with macOS.
     private static func demoDock(_ section: DockSection) -> [[String: Any]] {
         let paths: [String]
         switch section {
@@ -137,7 +166,7 @@ final class DockModel: ObservableObject {
         case .others:
             paths = ["/Applications"]
         }
-        // Safari est un lien symbolique dans /Applications : sans résolution, son icône porte un badge d'alias.
+        // Safari is a symbolic link in /Applications: unresolved, its icon carries an alias badge.
         return paths.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
             .filter { FileManager.default.fileExists(atPath: $0) }.map {
             [
@@ -147,13 +176,13 @@ final class DockModel: ObservableObject {
         }
     }
 
-    /// Ordre, type et cible des tuiles. On ne compare pas les dictionnaires entiers :
-    /// le Dock peut les compléter après son redémarrage, ce qui signalerait de faux conflits.
+    /// Order, type and target of the tiles. Whole dictionaries are not compared:
+    /// the Dock may fill them in after it restarts, which would report false conflicts.
     private static func fingerprint(apps: [[String: Any]], others: [[String: Any]]) -> [[String]] {
         [apps, others].map { $0.map(DockTile.identity(of:)) }
     }
 
-    /// Vrai si le Dock a été modifié ailleurs depuis le dernier chargement.
+    /// True if the Dock was modified elsewhere since it was last loaded.
     func dockChangedSinceLoad() -> Bool {
         CFPreferencesAppSynchronize(domain)
         return Self.fingerprint(apps: readRaw(.apps), others: readRaw(.others)) != loadedFingerprint
@@ -167,7 +196,7 @@ final class DockModel: ObservableObject {
         CFPreferencesSetAppValue(DockSection.apps.key as CFString, apps, domain)
         CFPreferencesSetAppValue(DockSection.others.key as CFString, others, domain)
         guard CFPreferencesAppSynchronize(domain) else {
-            throw Self.failure(1, "Impossible d'écrire les préférences du Dock.")
+            throw Self.failure(1, "Couldn't write the Dock preferences.")
         }
     }
 
@@ -178,16 +207,16 @@ final class DockModel: ObservableObject {
         do {
             try process.run()
         } catch {
-            throw Self.failure(3, "Le Dock n'a pas pu être relancé : \(error.localizedDescription)")
+            throw Self.failure(3, "Couldn't restart the Dock: \(error.localizedDescription)")
         }
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
-            throw Self.failure(3, "Le Dock n'a pas pu être relancé (killall : code \(process.terminationStatus)).")
+            throw Self.failure(3, "Couldn't restart the Dock (killall exited with code \(process.terminationStatus)).")
         }
     }
 
-    /// Écrit les préférences puis relance le Dock. En cas d'échec, les préférences sont remises
-    /// dans leur état précédent pour rester d'accord avec le Dock encore en cours d'exécution.
+    /// Writes the preferences, then restarts the Dock. On failure, the preferences are put back
+    /// as they were, so they still match the Dock that is running.
     private func write(apps: [[String: Any]], others: [[String: Any]]) throws {
         let previousApps = CFPreferencesCopyAppValue(DockSection.apps.key as CFString, domain)
         let previousOthers = CFPreferencesCopyAppValue(DockSection.others.key as CFString, domain)
@@ -198,17 +227,17 @@ final class DockModel: ObservableObject {
             do {
                 try setPreferences(apps: previousApps, others: previousOthers)
             } catch {
-                throw Self.failure(4, "\(cause.localizedDescription) Les préférences n'ont pas pu être remises dans leur état précédent : utilisez « Restaurer… ».")
+                throw Self.failure(4, "\(cause.localizedDescription) The preferences couldn't be put back as they were: use Restore Last Backup.")
             }
-            throw Self.failure(5, "\(cause.localizedDescription) Rien n'a été modifié.")
+            throw Self.failure(5, "\(cause.localizedDescription) Nothing was changed.")
         }
     }
 
-    /// Écrit la configuration dans les préférences du Dock puis le relance.
-    /// Sans `force`, refuse d'écraser un Dock modifié ailleurs depuis le chargement.
+    /// Writes the layout to the Dock preferences, then restarts the Dock.
+    /// Without `force`, refuses to overwrite a Dock modified elsewhere since it was loaded.
     func apply(force: Bool = false) {
         guard !demo else {
-            errorMessage = "Mode démo : le Dock n'est pas modifié."
+            errorMessage = "Demo mode: the Dock is not modified."
             return
         }
         if !force, dockChangedSinceLoad() {
@@ -221,15 +250,16 @@ final class DockModel: ObservableObject {
             let rawOthers = others.map(\.raw)
             try write(apps: rawApps, others: rawOthers)
             loadedFingerprint = Self.fingerprint(apps: rawApps, others: rawOthers)
-            dirty = false
+            loadedMarks = marks
+            didChange()
             hasBackup = true
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    /// Remet le Dock dans l'état précédant la dernière application.
-    /// L'état courant prend la place de la sauvegarde : restaurer une seconde fois y revient.
+    /// Puts the Dock back as it was before the last apply.
+    /// The current state takes the place of the backup: restoring a second time brings it back.
     func restoreLastBackup() {
         guard !demo else { return }
         do {
@@ -239,13 +269,13 @@ final class DockModel: ObservableObject {
             guard let dict = plist as? [String: Any],
                   let apps = dict[DockSection.apps.key] as? [[String: Any]],
                   let others = dict[DockSection.others.key] as? [[String: Any]] else {
-                throw Self.failure(2, "Sauvegarde illisible.")
+                throw Self.failure(2, "The backup can't be read.")
             }
             try saveBackup()
             do {
                 try write(apps: apps, others: others)
             } catch {
-                // Restauration annulée : on remet la sauvegarde qu'on vient de remplacer.
+                // Restore failed: put back the backup that was just replaced.
                 try? data.write(to: url, options: .atomic)
                 throw error
             }
@@ -255,7 +285,7 @@ final class DockModel: ObservableObject {
         }
     }
 
-    // MARK: - Sauvegarde
+    // MARK: - Backup
 
     private var backupDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -275,19 +305,26 @@ final class DockModel: ObservableObject {
         let data = try PropertyListSerialization.data(fromPropertyList: current, format: .xml, options: 0)
         try FileManager.default.createDirectory(at: backupDirectory, withIntermediateDirectories: true)
         try data.write(to: backupURL(named: "backup-last"), options: .atomic)
-        // La toute première sauvegarde est conservée à part, jamais écrasée.
+        // The very first backup is kept aside and never overwritten.
         let original = backupURL(named: "backup-original")
         if !FileManager.default.fileExists(atPath: original.path) {
             try data.write(to: original, options: .atomic)
         }
     }
 
-    // MARK: - Édition
+    // MARK: - Editing
 
-    private func section(of id: UUID) -> DockSection? {
+    func section(of id: UUID) -> DockSection? {
         if apps.contains(where: { $0.id == id }) { return .apps }
         if others.contains(where: { $0.id == id }) { return .others }
         return nil
+    }
+
+    func tiles(in section: DockSection) -> [DockTile] {
+        switch section {
+        case .apps: return apps
+        case .others: return others
+        }
     }
 
     private func mutate(_ section: DockSection, _ body: (inout [DockTile]) -> Void) {
@@ -297,49 +334,111 @@ final class DockModel: ObservableObject {
         }
     }
 
-    /// Ajoute un espace après l'élément sélectionné, sinon à la fin des applications.
-    func addSpacer(_ kind: TileKind) {
+    private var marks: [[Mark]] {
+        [apps, others].map { $0.map { Mark(id: $0.id, kind: $0.kind) } }
+    }
+
+    /// Performs an edit and records it for Undo. Does nothing if the edit changes nothing.
+    private func edit(_ body: () -> Void) {
+        let before: Snapshot = (apps, others)
+        let marksBefore = marks
+        body()
+        guard marks != marksBefore else { return }
+        undoStack.append(before)
+        redoStack.removeAll()
+        didChange()
+    }
+
+    private func didChange() {
+        dirty = marks != loadedMarks
+        canUndo = !undoStack.isEmpty
+        canRedo = !redoStack.isEmpty
+        if let selection, section(of: selection) == nil {
+            self.selection = nil
+        }
+    }
+
+    func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append((apps, others))
+        apps = previous.apps
+        others = previous.others
+        didChange()
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append((apps, others))
+        apps = next.apps
+        others = next.others
+        didChange()
+    }
+
+    /// Inserts a spacer in `section`, at position `index`.
+    func insertSpacer(_ kind: TileKind, in section: DockSection, at index: Int) {
         let tile = DockTile.spacer(kind)
-        if let selection, let section = section(of: selection) {
-            mutate(section) { tiles in
-                let index = tiles.firstIndex(where: { $0.id == selection }) ?? tiles.count - 1
-                tiles.insert(tile, at: index + 1)
-            }
-        } else {
-            apps.append(tile)
+        edit {
+            mutate(section) { $0.insert(tile, at: min(max(index, 0), $0.count)) }
         }
         selection = tile.id
-        dirty = true
+    }
+
+    /// Inserts a spacer right before or right after an item.
+    func insertSpacer(_ kind: TileKind, nextTo id: UUID, after: Bool) {
+        guard let section = section(of: id),
+              let index = tiles(in: section).firstIndex(where: { $0.id == id }) else { return }
+        insertSpacer(kind, in: section, at: after ? index + 1 : index)
+    }
+
+    /// Adds a spacer after the selected item, or at the end of the apps if nothing is selected.
+    func addSpacer(_ kind: TileKind) {
+        if let selection, section(of: selection) != nil {
+            insertSpacer(kind, nextTo: selection, after: true)
+        } else {
+            insertSpacer(kind, in: .apps, at: apps.count)
+        }
+    }
+
+    /// Turns a spacer into a small spacer, or the other way round.
+    func toggleSpacerSize(_ id: UUID) {
+        guard let section = section(of: id) else { return }
+        edit {
+            mutate(section) { tiles in
+                guard let index = tiles.firstIndex(where: { $0.id == id }),
+                      let resized = tiles[index].resized() else { return }
+                tiles[index] = resized
+            }
+        }
+    }
+
+    /// Moves an item to `section`, at position `index` counted without the item itself.
+    /// Only spacers can change section.
+    func move(_ id: UUID, to section: DockSection, at index: Int) {
+        guard let from = self.section(of: id),
+              let tile = tiles(in: from).first(where: { $0.id == id }),
+              from == section || tile.kind != .item else { return }
+        edit {
+            mutate(from) { $0.removeAll { $0.id == id } }
+            mutate(section) { $0.insert(tile, at: min(max(index, 0), $0.count)) }
+        }
+    }
+
+    func remove(_ id: UUID) {
+        guard let section = section(of: id) else { return }
+        edit {
+            mutate(section) { $0.removeAll { $0.id == id } }
+        }
     }
 
     func removeSelection() {
-        guard let selection, let section = section(of: selection) else { return }
-        mutate(section) { $0.removeAll { $0.id == selection } }
-        self.selection = nil
-        dirty = true
+        if let selection { remove(selection) }
     }
 
     func moveSelection(by offset: Int) {
-        guard let selection, let section = section(of: selection) else { return }
-        mutate(section) { tiles in
-            guard let from = tiles.firstIndex(where: { $0.id == selection }) else { return }
-            let to = from + offset
-            guard tiles.indices.contains(to) else { return }
-            tiles.swapAt(from, to)
-            dirty = true
-        }
-    }
-
-    /// Glisser-déposer : déplace `dragged` à la position de `target` (même section uniquement).
-    func move(_ dragged: UUID, onto target: UUID) {
-        guard dragged != target,
-              let section = section(of: dragged), section == self.section(of: target) else { return }
-        mutate(section) { tiles in
-            guard let from = tiles.firstIndex(where: { $0.id == dragged }),
-                  let to = tiles.firstIndex(where: { $0.id == target }) else { return }
-            let tile = tiles.remove(at: from)
-            tiles.insert(tile, at: to)
-            dirty = true
-        }
+        guard let selection, let section = section(of: selection),
+              let from = tiles(in: section).firstIndex(where: { $0.id == selection }) else { return }
+        let to = from + offset
+        guard tiles(in: section).indices.contains(to) else { return }
+        move(selection, to: section, at: to)
     }
 }

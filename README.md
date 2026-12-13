@@ -1,36 +1,39 @@
-<p align="center"><img src="Assets/icon.png" width="128" alt="Icône de DockApp"></p>
+<p align="center"><img src="Assets/icon.png" width="128" alt="DockApp icon"></p>
 
 # DockApp
 
-Éditeur de Dock pour macOS : ajoutez des espaces vides entre les icônes, réorganisez et retirez des éléments, avec un aperçu avant d'appliquer.
+A Dock editor for macOS: add empty spaces between icons, rearrange and remove items, and preview the result before applying it.
 
-<p align="center"><img src="Assets/screenshot.png" width="900" alt="Fenêtre de DockApp : aperçu du Dock avec des espaces vides entre les icônes"></p>
+<p align="center"><img src="Assets/screenshot.png" width="900" alt="DockApp window: a spacer dragged from the tray slides into the Dock"></p>
 
-## Démonstration
+## Demo
 
-<p align="center"><img src="Assets/demo.gif" width="900" alt="Ajout de deux espaces et d'un demi-espace, puis déplacement d'une icône"></p>
+<p align="center"><img src="Assets/demo.gif" width="900" alt="Adding two spacers and a small spacer from the tray, moving an icon, then removing an icon by dragging it out of the Dock"></p>
 
-## Fonctionnalités
+## Features
 
-- Aperçu du Dock actuel : les applications, puis les dossiers et fichiers.
-- Ajout d'espaces vides et de demi-espaces, après l'élément sélectionné.
-- Réorganisation par glisser-déposer ou avec les flèches, au sein d'une même section.
-- Retrait d'un élément avec le bouton « Retirer » ou la touche ⌫.
-- Rien n'est écrit tant que vous n'avez pas cliqué sur « Appliquer… » ; le Dock redémarre alors.
-- Sauvegarde automatique avant chaque écriture, et bouton « Restaurer… » pour revenir en arrière.
-- Avertissement si le Dock a été modifié ailleurs depuis son chargement dans DockApp.
+- Preview of your current Dock: apps first, then folders and files.
+- Spacer tray: drag a spacer or a small spacer into the Dock, which opens up under the pointer as you move. Clicking a block adds it after the selected item.
+- Rearrange by dragging any item. Apps and folders stay in their own section; spacers go anywhere.
+- Remove an item by dragging it out of the Dock.
+- Right-click an item to add a spacer or a small spacer right after it. On a spacer, the menu also converts it to a small spacer, and back.
+- Undo and redo (⌘Z and ⇧⌘Z).
+- Everything can also be done from the keyboard through the Edit menu: ← and → move the selected item, ⌫ removes it.
+- Nothing is written until you click **Apply**; the Dock then restarts.
+- Automatic backup before every write, and a Restore Last Backup button in the toolbar to go back.
+- A warning if the Dock was modified elsewhere since DockApp loaded it.
 
 ## Installation
 
-### Télécharger l'app
+### Download the app
 
-1. Récupérez `DockApp-x.y.z.dmg` sur la page [Releases](https://github.com/johnnypierre/DockApp/releases).
-2. Ouvrez l'image disque et glissez DockApp dans Applications.
-3. Au premier lancement, macOS refuse d'ouvrir l'app, car elle n'est pas notarisée par Apple. Ouvrez Réglages Système → Confidentialité et sécurité, puis cliquez sur « Ouvrir quand même ». Sur macOS 13 et 14, un clic droit sur l'app puis « Ouvrir » suffit.
+1. Get `DockApp-x.y.z.dmg` from the [Releases](https://github.com/johnnypierre/DockApp/releases) page.
+2. Open the disk image and drag DockApp to Applications.
+3. On first launch, macOS refuses to open the app because it is not notarized by Apple. Open System Settings → Privacy & Security, then click "Open Anyway". On macOS 13 and 14, right-clicking the app and choosing "Open" is enough.
 
-### Compiler depuis les sources
+### Build from source
 
-Il faut macOS 13 ou plus récent et Xcode.
+You need macOS 13 or later and Xcode.
 
 ```bash
 git clone https://github.com/johnnypierre/DockApp.git
@@ -39,51 +42,51 @@ cd DockApp
 open DockApp.app
 ```
 
-Le script produit `DockApp.app` (binaire universel, Apple Silicon et Intel) et `DockApp-x.y.z.dmg`. Une app compilée sur votre Mac n'est pas bloquée par Gatekeeper.
+The script produces `DockApp.app` (universal binary, Apple Silicon and Intel) and `DockApp-x.y.z.dmg`. An app built on your own Mac is not blocked by Gatekeeper.
 
-### Essayer sans toucher à son Dock
+### Try it without touching your Dock
 
-Le mode démo affiche un Dock d'exemple à la place du vôtre et n'écrit jamais rien :
+Demo mode shows a sample Dock instead of yours and never writes anything:
 
 ```bash
 open DockApp.app --args --demo
 ```
 
-## Sauvegardes
+## Backups
 
-Avant chaque écriture, DockApp enregistre l'état du Dock dans `~/Library/Application Support/DockApp/` :
+Before every write, DockApp saves the state of the Dock in `~/Library/Application Support/DockApp/`:
 
-- `backup-last.plist` : l'état précédant la dernière écriture. « Restaurer… » le remet en place et sauvegarde l'état courant à sa place, donc restaurer une seconde fois y revient.
-- `backup-original.plist` : l'état précédant la toute première écriture. Ce fichier n'est jamais écrasé.
+- `backup-last.plist`: the state before the last write. Restore Last Backup puts it back and saves the current state in its place, so restoring a second time brings that state back.
+- `backup-original.plist`: the state before the very first write. This file is never overwritten.
 
-Pour revenir à l'état d'origine sans passer par l'app :
+To go back to the original state without the app:
 
 ```bash
 defaults import com.apple.dock ~/Library/Application\ Support/DockApp/backup-original.plist
 killall Dock
 ```
 
-## Fonctionnement
+## How it works
 
-DockApp lit et écrit les clés `persistent-apps` et `persistent-others` des préférences `com.apple.dock`, puis relance le Dock avec `killall Dock`. Les espaces sont des tuiles `spacer-tile` et `small-spacer-tile`, que le Dock gère lui-même : aucun processus ne tourne en arrière-plan, et les espaces restent en place une fois DockApp fermée ou supprimée.
+DockApp reads and writes the `persistent-apps` and `persistent-others` keys of the `com.apple.dock` preferences, then restarts the Dock with `killall Dock`. Spacers are `spacer-tile` and `small-spacer-tile` tiles, which the Dock handles itself: no process runs in the background, and the spacers stay in place once DockApp is closed or deleted.
 
-## Limites
+## Limitations
 
-- L'app est signée ad hoc et non notarisée, d'où l'étape Gatekeeper à l'installation.
-- L'interface est en français uniquement.
-- Les applications ouvertes non épinglées et les applications récentes ne sont pas affichées.
-- L'avertissement de modification extérieure compare l'ordre, le type et la cible des éléments. Un changement de réglage d'affichage d'une pile fait entre-temps n'est pas détecté et sera écrasé à l'application.
-- DockApp est développée sur macOS 27. Les versions antérieures, à partir de macOS 13, ne sont pas testées.
+- The app is ad hoc signed and not notarized, hence the Gatekeeper step at installation.
+- The interface is in English only.
+- Open apps that are not pinned and recent apps are not shown.
+- The external-change warning compares the order, type and target of the items. A change to a stack's display settings made in the meantime is not detected and will be overwritten when you apply.
+- DockApp is developed on macOS 27. Earlier versions, from macOS 13 on, are untested.
 
-## Développement
+## Development
 
-`swift run` lance l'app sans passer par le bundle, et `swift run DockApp --demo` la lance en mode démo.
+`swift run` starts the app without the bundle, and `swift run DockApp --demo` starts it in demo mode.
 
-Les images de ce README se régénèrent depuis la racine du dépôt :
+The images in this README are regenerated from the repository root:
 
-- `swift scripts/make-icon.swift` pour l'icône ;
-- `swift scripts/make-demo.swift`, après `./build-app.sh`, pour la capture et la démonstration. L'app rejoue une visite guidée en mode démo et capture elle-même sa fenêtre.
+- `swift scripts/make-icon.swift` for the icon;
+- `swift scripts/make-demo.swift`, after `./build-app.sh`, for the screenshot and the demo. The app replays a guided tour in demo mode, driving itself with fake mouse events, and captures its own window. Do not touch the window during the tour: a real click interrupts the drag in progress.
 
-## Licence
+## License
 
 [MIT](LICENSE)
