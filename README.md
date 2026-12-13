@@ -4,6 +4,8 @@
 
 A Dock editor for macOS: add empty spaces between icons, rearrange and remove items, and preview the result before applying it.
 
+<p align="center"><a href="https://github.com/johnnypierre/DockApp/releases/latest/download/DockApp.dmg"><img src="Assets/download-button.svg" width="260" alt="Download DockApp for macOS"></a></p>
+
 <p align="center"><img src="Assets/demo.gif" width="900" alt="Adding two spacers and a small spacer from the tray, moving an icon, then removing an icon by dragging it out of the Dock"></p>
 
 ## Features
@@ -23,7 +25,7 @@ A Dock editor for macOS: add empty spaces between icons, rearrange and remove it
 
 ### Download the app
 
-1. Get `DockApp-x.y.z.dmg` from the [Releases](https://github.com/johnnypierre/DockApp/releases) page.
+1. Download [DockApp.dmg](https://github.com/johnnypierre/DockApp/releases/latest/download/DockApp.dmg), the latest version. Earlier versions are on the [Releases](https://github.com/johnnypierre/DockApp/releases) page.
 2. Open the disk image and drag DockApp to Applications.
 3. On first launch, macOS refuses to open the app because it is not notarized by Apple. Open System Settings → Privacy & Security, then click "Open Anyway". On macOS 13 and 14, right-clicking the app and choosing "Open" is enough.
 
@@ -38,7 +40,7 @@ cd DockApp
 open DockApp.app
 ```
 
-The script produces `DockApp.app` (universal binary, Apple Silicon and Intel) and `DockApp-x.y.z.dmg`. An app built on your own Mac is not blocked by Gatekeeper.
+The script produces `DockApp.app` (universal binary, Apple Silicon and Intel) and `DockApp.dmg`. An app built on your own Mac is not blocked by Gatekeeper.
 
 ### Try it without touching your Dock
 

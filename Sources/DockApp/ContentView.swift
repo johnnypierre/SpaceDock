@@ -3,7 +3,6 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var model: DockModel
-    @State private var confirmApply = false
     @State private var confirmRestore = false
     @State private var confirmReload = false
 
@@ -11,12 +10,6 @@ struct ContentView: View {
         DockCanvas(model: model)
             .frame(minWidth: 900, minHeight: 360)
             .toolbar { toolbar }
-            .confirmationDialog("Apply to the Dock?", isPresented: $confirmApply) {
-                Button("Apply and Restart Dock") { model.apply() }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("The Dock will restart. Its current state is backed up first.")
-            }
             .confirmationDialog("Restore the last backup?", isPresented: $confirmRestore) {
                 Button("Restore and Restart Dock") { model.restoreLastBackup() }
                 Button("Cancel", role: .cancel) {}
@@ -89,12 +82,12 @@ struct ContentView: View {
             ToolbarSpacer(.fixed, placement: .primaryAction)
         }
         ToolbarItem(placement: .primaryAction) {
-            Button("Apply") {
-                if model.dockChangedSinceLoad() { model.conflict = true } else { confirmApply = true }
-            }
+            // No confirmation: the click is the decision, and the write is backed up and reversible.
+            // `apply()` still stops and asks if the Dock was modified elsewhere.
+            Button("Apply") { model.apply() }
             .buttonStyle(.borderedProminent)
             .disabled(!model.dirty)
-            .help(model.dirty ? "Write these changes to the Dock" : "No changes to apply")
+            .help(model.dirty ? "Write these changes to the Dock and restart it" : "No changes to apply")
         }
     }
 }

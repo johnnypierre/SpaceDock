@@ -6,7 +6,8 @@ cd "$(dirname "$0")"
 
 VERSION="1.1.0"
 APP="DockApp.app"
-DMG="DockApp-$VERSION.dmg"
+# Fixed name, so the README can link to releases/latest/download/DockApp.dmg for every version.
+DMG="DockApp.dmg"
 
 # The Command Line Tools alone failed to build this project (CLT 27.2, macOS 27.3):
 # if xcode-select points to them and Xcode.app is installed, build with Xcode instead.
