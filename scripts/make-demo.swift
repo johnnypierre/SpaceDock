@@ -1,70 +1,58 @@
 // Replays the guided tour of the demo mode and writes Assets/demo.gif.
 // Run from the repository root, after ./build-app.sh: swift scripts/make-demo.swift
-// Do not touch the window during the tour: a real click interrupts the drag in progress.
-// With a directory as argument, reuses the frames it contains instead of replaying the tour.
+// Needs ffmpeg (brew install ffmpeg) to encode the GIF.
+// Do not use the Mac during the tour: the window has to stay in front, or the recording is rejected.
+// With a directory as argument, encodes the frames it contains instead of replaying the tour.
 import Foundation
-import ImageIO
-import UniformTypeIdentifiers
 
-let gifWidth = 900
-/// Interval between two captures of the tour (see DemoTour.frameInterval).
-let frameInterval = 0.1
+/// Twice the width the README displays the demo at, to stay sharp on Retina displays.
+let gifWidth = 1800
+/// Frames per second of the recording (see DemoTour.frameInterval).
+let frameRate = "100/3"
 
 let fileManager = FileManager.default
-let assets = URL(fileURLWithPath: "Assets", isDirectory: true)
-let frames: URL
+let replay = CommandLine.arguments.count == 1
+let frames = replay
+    ? fileManager.temporaryDirectory.appendingPathComponent("SpaceDock-demo-\(UUID().uuidString)", isDirectory: true)
+    : URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 
-if CommandLine.arguments.count > 1 {
-    frames = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-} else {
-    frames = fileManager.temporaryDirectory.appendingPathComponent("SpaceDock-demo-\(UUID().uuidString)", isDirectory: true)
+/// Runs a program and waits for it, with the output going to this terminal.
+func run(_ executable: String, _ arguments: [String]) throws -> Int32 {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: executable)
+    process.arguments = arguments
+    try process.run()
+    process.waitUntilExit()
+    return process.terminationStatus
+}
+
+if replay {
     try fileManager.createDirectory(at: frames, withIntermediateDirectories: true)
-    // The app drives itself, captures its own window, then quits.
-    let app = Process()
-    app.executableURL = URL(fileURLWithPath: "SpaceDock.app/Contents/MacOS/SpaceDock")
-    app.arguments = ["--demo-tour", frames.path]
-    try app.run()
-    app.waitUntilExit()
 }
 defer {
-    if CommandLine.arguments.count == 1 { try? fileManager.removeItem(at: frames) }
+    if replay { try? fileManager.removeItem(at: frames) }
 }
 
-let images = try fileManager.contentsOfDirectory(at: frames, includingPropertiesForKeys: nil)
-    .filter { $0.lastPathComponent.hasPrefix("frame-") }
-    .sorted { $0.lastPathComponent < $1.lastPathComponent }
-guard !images.isEmpty else {
-    fatalError("The tour did not produce its frames in \(frames.path).")
-}
-
-// Consecutive identical captures become a single frame, shown for longer.
-var steps: [(url: URL, data: Data, delay: Double)] = []
-for url in images {
-    let data = try Data(contentsOf: url)
-    if let last = steps.last, last.data == data {
-        steps[steps.count - 1].delay += frameInterval
-    } else {
-        steps.append((url, data, frameInterval))
+if replay {
+    // The app drives itself, captures its own window, then quits. It checks the result of the tour:
+    // a non-zero status means the recording is not worth encoding.
+    let status = try run("SpaceDock.app/Contents/MacOS/SpaceDock", ["--demo-tour", frames.path])
+    guard status == 0 else {
+        fatalError("The tour failed (status \(status)), Assets/demo.gif is left as it was.")
     }
 }
 
-let gifURL = assets.appendingPathComponent("demo.gif")
-guard let gif = CGImageDestinationCreateWithURL(gifURL as CFURL, UTType.gif.identifier as CFString, steps.count, nil) else {
-    fatalError("Couldn't create \(gifURL.path).")
+// One palette for the whole demo, so that still areas do not flicker from one frame to the next,
+// and only the rectangle that changed is encoded in each frame.
+let filter = "[0:v]scale=\(gifWidth):-1:flags=lanczos,split[frames][sample];"
+    + "[sample]palettegen=stats_mode=full[palette];"
+    + "[frames][palette]paletteuse=dither=sierra2_4a:diff_mode=rectangle"
+let status = try run("/usr/bin/env", [
+    "ffmpeg", "-v", "error", "-y",
+    "-framerate", frameRate, "-i", frames.appendingPathComponent("frame-%04d.png").path,
+    "-filter_complex", filter, "-loop", "0", "Assets/demo.gif",
+])
+guard status == 0 else {
+    fatalError("ffmpeg failed (status \(status)). Is it installed?")
 }
-CGImageDestinationSetProperties(gif, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
-for step in steps {
-    let options = [
-        kCGImageSourceCreateThumbnailFromImageAlways: true,
-        kCGImageSourceThumbnailMaxPixelSize: gifWidth,
-    ] as CFDictionary
-    guard let source = CGImageSourceCreateWithData(step.data as CFData, nil),
-          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
-        fatalError("Unreadable frame: \(step.url.lastPathComponent)")
-    }
-    CGImageDestinationAddImage(gif, image, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: step.delay]] as CFDictionary)
-}
-guard CGImageDestinationFinalize(gif) else {
-    fatalError("Couldn't write \(gifURL.path).")
-}
-print("OK: Assets/demo.gif (\(steps.count) frames from \(images.count) captures)")
+print("OK: Assets/demo.gif")

@@ -83,7 +83,7 @@ SpaceDock reads and writes the `persistent-apps` and `persistent-others` keys of
 The images in this README are regenerated from the repository root:
 
 - `swift scripts/make-icon.swift` for the icon;
-- `swift scripts/make-demo.swift`, after `./build-app.sh`, for the demo. The app replays a guided tour in demo mode, driving itself with fake mouse events, and captures its own window. Do not touch the window during the tour: a real click interrupts the drag in progress.
+- `swift scripts/make-demo.swift`, after `./build-app.sh`, for the demo. The app replays a guided tour in demo mode, driving itself with fake mouse events, and captures its own window; [ffmpeg](https://ffmpeg.org) then encodes the GIF. Do not use the Mac during the tour: the window has to stay in front, or the recording is rejected.
 
 ## License
 

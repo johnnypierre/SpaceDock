@@ -124,7 +124,7 @@ private struct DockCanvas: View {
                         .zIndex(1)
                 }
                 if let location = pointer.location {
-                    DemoCursor().position(location).zIndex(2)
+                    DemoCursor(pressed: pointer.pressed).position(location).zIndex(2)
                 }
             }
             .frame(width: size.width, height: size.height)
@@ -287,12 +287,23 @@ private struct SpacerBlock: View {
     }
 }
 
-/// Fake cursor of the guided tour: the tip of the arrow sits on the given position.
+/// Fake cursor of the guided tour: the tip of the arrow sits on the given position,
+/// and a halo shows when the button is held down.
 private struct DemoCursor: View {
+    let pressed: Bool
+
     var body: some View {
         let cursor = NSCursor.arrow
-        Image(nsImage: cursor.image)
-            .offset(x: cursor.image.size.width / 2 - cursor.hotSpot.x, y: cursor.image.size.height / 2 - cursor.hotSpot.y)
-            .allowsHitTesting(false)
+        ZStack {
+            Circle()
+                .fill(Color.white.opacity(0.3))
+                .frame(width: 34, height: 34)
+                .scaleEffect(pressed ? 1 : 0.4)
+                .opacity(pressed ? 1 : 0)
+                .animation(.easeOut(duration: 0.15), value: pressed)
+            Image(nsImage: cursor.image)
+                .offset(x: cursor.image.size.width / 2 - cursor.hotSpot.x, y: cursor.image.size.height / 2 - cursor.hotSpot.y)
+        }
+        .allowsHitTesting(false)
     }
 }
