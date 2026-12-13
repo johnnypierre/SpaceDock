@@ -51,6 +51,16 @@ struct DockTile: Identifiable {
         DockTile(raw: ["tile-data": [String: Any](), "tile-type": kind.tileType ?? "spacer-tile"])
     }
 
+    /// Type et cible d'une tuile, pour comparer deux états du Dock.
+    static func identity(of raw: [String: Any]) -> String {
+        let type = raw["tile-type"] as? String ?? ""
+        let data = raw["tile-data"] as? [String: Any] ?? [:]
+        let target = ["file-data", "url"].lazy
+            .compactMap { (data[$0] as? [String: Any])?["_CFURLString"] as? String }
+            .first ?? ""
+        return "\(type)|\(target)"
+    }
+
     private static func path(from tileData: [String: Any]) -> String? {
         guard let fileData = tileData["file-data"] as? [String: Any],
               let string = fileData["_CFURLString"] as? String, !string.isEmpty else { return nil }
@@ -79,12 +89,20 @@ final class DockModel: ObservableObject {
     @Published var dirty = false
     @Published var errorMessage: String?
     @Published var hasBackup = false
+    /// Vrai quand le Dock a été modifié ailleurs depuis le chargement : à l'utilisateur de trancher.
+    @Published var conflict = false
 
     var dragged: UUID?
 
-    private let domain = "com.apple.dock" as CFString
+    /// Mode démo (`--demo`) : un Dock d'exemple remplace le vrai, et rien n'est jamais écrit.
+    let demo: Bool
 
-    init() {
+    private let domain = "com.apple.dock" as CFString
+    /// Empreinte du Dock tel qu'il a été lu ou écrit en dernier.
+    private var loadedFingerprint: [[String]] = []
+
+    init(demo: Bool = false) {
+        self.demo = demo
         reload()
     }
 
@@ -92,41 +110,117 @@ final class DockModel: ObservableObject {
 
     func reload() {
         CFPreferencesAppSynchronize(domain)
-        apps = read(.apps)
-        others = read(.others)
+        let rawApps = readRaw(.apps)
+        let rawOthers = readRaw(.others)
+        apps = rawApps.map(DockTile.init(raw:))
+        others = rawOthers.map(DockTile.init(raw:))
+        loadedFingerprint = Self.fingerprint(apps: rawApps, others: rawOthers)
         selection = nil
         dirty = false
-        hasBackup = FileManager.default.fileExists(atPath: backupURL(named: "backup-last").path)
+        conflict = false
+        hasBackup = !demo && FileManager.default.fileExists(atPath: backupURL(named: "backup-last").path)
     }
 
     private func readRaw(_ section: DockSection) -> [[String: Any]] {
-        CFPreferencesCopyAppValue(section.key as CFString, domain) as? [[String: Any]] ?? []
+        if demo { return Self.demoDock(section) }
+        return CFPreferencesCopyAppValue(section.key as CFString, domain) as? [[String: Any]] ?? []
     }
 
-    private func read(_ section: DockSection) -> [DockTile] {
-        readRaw(section).map(DockTile.init(raw:))
-    }
-
-    private func write(apps: [[String: Any]], others: [[String: Any]]) throws {
-        CFPreferencesSetAppValue(DockSection.apps.key as CFString, apps as CFArray, domain)
-        CFPreferencesSetAppValue(DockSection.others.key as CFString, others as CFArray, domain)
-        guard CFPreferencesAppSynchronize(domain) else {
-            throw NSError(domain: "DockApp", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Impossible d'écrire les préférences du Dock."
-            ])
+    /// Dock d'exemple du mode démo : quelques applications livrées avec macOS.
+    private static func demoDock(_ section: DockSection) -> [[String: Any]] {
+        let paths: [String]
+        switch section {
+        case .apps:
+            paths = ["/Applications/Safari.app"]
+                + ["Messages", "Mail", "Maps", "Photos", "FaceTime", "Music", "System Settings"]
+                    .map { "/System/Applications/\($0).app" }
+        case .others:
+            paths = ["/Applications"]
         }
+        // Safari est un lien symbolique dans /Applications : sans résolution, son icône porte un badge d'alias.
+        return paths.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path }
+            .filter { FileManager.default.fileExists(atPath: $0) }.map {
+            [
+                "tile-type": section == .apps ? "file-tile" : "directory-tile",
+                "tile-data": ["file-data": ["_CFURLString": $0, "_CFURLStringType": 0]],
+            ]
+        }
+    }
+
+    /// Ordre, type et cible des tuiles. On ne compare pas les dictionnaires entiers :
+    /// le Dock peut les compléter après son redémarrage, ce qui signalerait de faux conflits.
+    private static func fingerprint(apps: [[String: Any]], others: [[String: Any]]) -> [[String]] {
+        [apps, others].map { $0.map(DockTile.identity(of:)) }
+    }
+
+    /// Vrai si le Dock a été modifié ailleurs depuis le dernier chargement.
+    func dockChangedSinceLoad() -> Bool {
+        CFPreferencesAppSynchronize(domain)
+        return Self.fingerprint(apps: readRaw(.apps), others: readRaw(.others)) != loadedFingerprint
+    }
+
+    private static func failure(_ code: Int, _ message: String) -> NSError {
+        NSError(domain: "DockApp", code: code, userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private func setPreferences(apps: CFPropertyList?, others: CFPropertyList?) throws {
+        CFPreferencesSetAppValue(DockSection.apps.key as CFString, apps, domain)
+        CFPreferencesSetAppValue(DockSection.others.key as CFString, others, domain)
+        guard CFPreferencesAppSynchronize(domain) else {
+            throw Self.failure(1, "Impossible d'écrire les préférences du Dock.")
+        }
+    }
+
+    private func restartDock() throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/killall")
         process.arguments = ["Dock"]
-        try process.run()
+        do {
+            try process.run()
+        } catch {
+            throw Self.failure(3, "Le Dock n'a pas pu être relancé : \(error.localizedDescription)")
+        }
         process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw Self.failure(3, "Le Dock n'a pas pu être relancé (killall : code \(process.terminationStatus)).")
+        }
+    }
+
+    /// Écrit les préférences puis relance le Dock. En cas d'échec, les préférences sont remises
+    /// dans leur état précédent pour rester d'accord avec le Dock encore en cours d'exécution.
+    private func write(apps: [[String: Any]], others: [[String: Any]]) throws {
+        let previousApps = CFPreferencesCopyAppValue(DockSection.apps.key as CFString, domain)
+        let previousOthers = CFPreferencesCopyAppValue(DockSection.others.key as CFString, domain)
+        do {
+            try setPreferences(apps: apps as CFArray, others: others as CFArray)
+            try restartDock()
+        } catch let cause {
+            do {
+                try setPreferences(apps: previousApps, others: previousOthers)
+            } catch {
+                throw Self.failure(4, "\(cause.localizedDescription) Les préférences n'ont pas pu être remises dans leur état précédent : utilisez « Restaurer… ».")
+            }
+            throw Self.failure(5, "\(cause.localizedDescription) Rien n'a été modifié.")
+        }
     }
 
     /// Écrit la configuration dans les préférences du Dock puis le relance.
-    func apply() {
+    /// Sans `force`, refuse d'écraser un Dock modifié ailleurs depuis le chargement.
+    func apply(force: Bool = false) {
+        guard !demo else {
+            errorMessage = "Mode démo : le Dock n'est pas modifié."
+            return
+        }
+        if !force, dockChangedSinceLoad() {
+            conflict = true
+            return
+        }
         do {
             try saveBackup()
-            try write(apps: apps.map(\.raw), others: others.map(\.raw))
+            let rawApps = apps.map(\.raw)
+            let rawOthers = others.map(\.raw)
+            try write(apps: rawApps, others: rawOthers)
+            loadedFingerprint = Self.fingerprint(apps: rawApps, others: rawOthers)
             dirty = false
             hasBackup = true
         } catch {
@@ -135,18 +229,26 @@ final class DockModel: ObservableObject {
     }
 
     /// Remet le Dock dans l'état précédant la dernière application.
+    /// L'état courant prend la place de la sauvegarde : restaurer une seconde fois y revient.
     func restoreLastBackup() {
+        guard !demo else { return }
         do {
-            let data = try Data(contentsOf: backupURL(named: "backup-last"))
+            let url = backupURL(named: "backup-last")
+            let data = try Data(contentsOf: url)
             let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
             guard let dict = plist as? [String: Any],
                   let apps = dict[DockSection.apps.key] as? [[String: Any]],
                   let others = dict[DockSection.others.key] as? [[String: Any]] else {
-                throw NSError(domain: "DockApp", code: 2, userInfo: [
-                    NSLocalizedDescriptionKey: "Sauvegarde illisible."
-                ])
+                throw Self.failure(2, "Sauvegarde illisible.")
             }
-            try write(apps: apps, others: others)
+            try saveBackup()
+            do {
+                try write(apps: apps, others: others)
+            } catch {
+                // Restauration annulée : on remet la sauvegarde qu'on vient de remplacer.
+                try? data.write(to: url, options: .atomic)
+                throw error
+            }
             reload()
         } catch {
             errorMessage = error.localizedDescription

@@ -1,4 +1,5 @@
 .build/
 DockApp.app/
+*.dmg
 .DS_Store
 .swiftpm/

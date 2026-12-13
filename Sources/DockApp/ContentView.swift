@@ -1,12 +1,14 @@
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
 private let tileSize: CGFloat = 56
 
 struct ContentView: View {
-    @StateObject private var model = DockModel()
+    @ObservedObject var model: DockModel
     @State private var confirmApply = false
     @State private var confirmRestore = false
+    @State private var confirmReload = false
     @State private var showOutlines = true
 
     var body: some View {
@@ -26,7 +28,21 @@ struct ContentView: View {
             Button("Restaurer et relancer le Dock") { model.restoreLastBackup() }
             Button("Annuler", role: .cancel) {}
         } message: {
-            Text("Le Dock reviendra à l'état précédant la dernière application.")
+            Text("Le Dock reviendra à l'état précédant la dernière application. L'état actuel du Dock est sauvegardé : restaurer à nouveau y revient."
+                 + (model.dirty ? " Les modifications non appliquées seront perdues." : ""))
+        }
+        .confirmationDialog("Abandonner les modifications ?", isPresented: $confirmReload) {
+            Button("Recharger", role: .destructive) { model.reload() }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("Les modifications non appliquées seront perdues.")
+        }
+        .confirmationDialog("Le Dock a changé entre-temps", isPresented: $model.conflict) {
+            Button("Écraser quand même", role: .destructive) { model.apply(force: true) }
+            Button("Recharger le Dock actuel") { model.reload() }
+            Button("Annuler", role: .cancel) {}
+        } message: {
+            Text("Le Dock a été modifié depuis son chargement dans DockApp. Appliquer effacerait ces changements ; recharger abandonne les modifications faites ici.")
         }
         .alert("Erreur", isPresented: Binding(
             get: { model.errorMessage != nil },
@@ -140,9 +156,13 @@ struct ContentView: View {
                 Button("Restaurer…") { confirmRestore = true }
                     .help("Revenir à l'état précédant la dernière application")
             }
-            Button("Recharger") { model.reload() }
-                .help("Relire le Dock actuel (annule les modifications non appliquées)")
-            Button("Appliquer…") { confirmApply = true }
+            Button(model.dirty ? "Recharger…" : "Recharger") {
+                if model.dirty { confirmReload = true } else { model.reload() }
+            }
+            .help("Relire le Dock actuel (annule les modifications non appliquées)")
+            Button("Appliquer…") {
+                if model.dockChangedSinceLoad() { model.conflict = true } else { confirmApply = true }
+            }
                 .buttonStyle(.borderedProminent)
                 .disabled(!model.dirty)
         }
@@ -204,19 +224,31 @@ private struct TileDropDelegate: DropDelegate {
     let target: UUID
     let model: DockModel
 
+    /// Tuile en cours de glissement, sauf si le glisser en cours vient d'ailleurs.
+    /// Un glisser annulé laisse `model.dragged` renseigné : un texte glissé depuis une autre
+    /// app se reconnaît alors à son contenu, différent de l'identifiant de la tuile.
+    private var ownDragged: UUID? {
+        guard let dragged = model.dragged else { return nil }
+        if let text = NSPasteboard(name: .drag).string(forType: .string), text != dragged.uuidString {
+            return nil
+        }
+        return dragged
+    }
+
     func dropEntered(info: DropInfo) {
-        guard let dragged = model.dragged else { return }
+        guard let dragged = ownDragged else { return }
         withAnimation(.easeInOut(duration: 0.15)) {
             model.move(dragged, onto: target)
         }
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
+        DropProposal(operation: ownDragged == nil ? .forbidden : .move)
     }
 
     func performDrop(info: DropInfo) -> Bool {
+        let own = ownDragged != nil
         model.dragged = nil
-        return true
+        return own
     }
 }
