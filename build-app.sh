@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION="1.2.1"
+VERSION="1.2.2"
 APP="SpaceDock.app"
 # Fixed name, so the README can link to releases/latest/download/SpaceDock.dmg for every version.
 DMG="SpaceDock.dmg"
@@ -38,7 +38,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
     <key>CFBundleDevelopmentRegion</key><string>en</string>
     <key>CFBundleName</key><string>SpaceDock</string>
     <key>CFBundleDisplayName</key><string>SpaceDock</string>
-    <key>CFBundleIdentifier</key><string>local.spacedock</string>
+    <key>CFBundleIdentifier</key><string>io.github.johnnypierre.SpaceDock</string>
     <key>CFBundleExecutable</key><string>SpaceDock</string>
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
