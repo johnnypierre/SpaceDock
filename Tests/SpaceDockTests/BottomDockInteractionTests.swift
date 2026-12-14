@@ -108,6 +108,143 @@ final class BottomDockInteractionTests: ModelTestCase {
         XCTAssertEqual(labels(model.apps), ["Small spacer", "Safari", "Mail", "Notes"])
     }
 
+    func testFlexSpacerFromTheTray() throws {
+        let (model, interaction) = makeInteraction()
+        let cell = try XCTUnwrap(interaction.tray(in: size).cells.first { $0.kind == .flexSpacer })
+        let mail = try center(of: model.apps[1].id, in: interaction)
+        let notes = try center(of: model.apps[2].id, in: interaction)
+        drag(interaction, from: CGPoint(x: cell.frame.midX, y: cell.frame.midY), to: CGPoint(x: (mail.x + notes.x) / 2, y: mail.y))
+        XCTAssertEqual(labels(model.apps), ["Safari", "Mail", "Flexible spacer", "Notes"])
+        XCTAssertEqual(model.selectedTiles.map(\.kind), [.flexSpacer])
+        XCTAssertEqual(model.apps[2].raw["tile-type"] as? String, "flex-spacer-tile")
+        model.undo()
+        XCTAssertEqual(labels(model.apps), ["Safari", "Mail", "Notes"], "One drag, one edit")
+    }
+
+    // MARK: - A stretched flexible spacer
+
+    /// Safari, a flexible spacer, Mail and Notes: the spacer takes most of the Dock's length.
+    private func makeStretchedInteraction() -> (DockModel, DockInteraction, CGRect) {
+        store.apps = [Raw.app("Safari"), Raw.flexSpacer(), Raw.app("Mail"), Raw.app("Notes")]
+        let (model, interaction) = makeInteraction()
+        return (model, interaction, interaction.layout(in: size).frames[model.apps[1].id] ?? .zero)
+    }
+
+    func testClickAnywhereOnAStretchedSpacerSelectsIt() throws {
+        let (model, interaction, flex) = makeStretchedInteraction()
+        XCTAssertGreaterThan(flex.width, 400)
+        for x in [flex.minX + 2, flex.midX, flex.maxX - 2] {
+            interaction.pointerReleased(from: CGPoint(x: x, y: flex.midY), in: size)
+            XCTAssertEqual(model.selectedTiles.map(\.kind), [.flexSpacer], "x = \(x)")
+            model.deselectAll()
+        }
+        // Beside the bar, nothing.
+        interaction.pointerReleased(from: CGPoint(x: flex.midX, y: flex.minY - 40), in: size)
+        XCTAssertTrue(model.selection.isEmpty)
+    }
+
+    func testInsertionIndexAcrossAStretchedSpacer() throws {
+        let (model, interaction, flex) = makeStretchedInteraction()
+        let layout = interaction.layout(in: size)
+        let ids = model.apps.map(\.id)
+        // Before the middle of the spacer, an item goes before it; past the middle, after it.
+        XCTAssertEqual(layout.insertionIndex(at: CGPoint(x: flex.minX + 20, y: flex.midY), among: ids), 1)
+        XCTAssertEqual(layout.insertionIndex(at: CGPoint(x: flex.midX - 1, y: flex.midY), among: ids), 1)
+        XCTAssertEqual(layout.insertionIndex(at: CGPoint(x: flex.midX + 1, y: flex.midY), among: ids), 2)
+        XCTAssertEqual(layout.insertionIndex(at: CGPoint(x: flex.maxX - 20, y: flex.midY), among: ids), 2)
+    }
+
+    func testDraggingAnItemAcrossAStretchedSpacer() throws {
+        let (model, interaction, flex) = makeStretchedInteraction()
+        let notes = try center(of: model.apps[3].id, in: interaction)
+        let left = CGPoint(x: flex.minX + 20, y: flex.midY), right = CGPoint(x: flex.maxX - 20, y: flex.midY)
+
+        // The gap opens on the side the pointer is on, the Dock keeping its length: the spacer gives way.
+        let before = interaction.layout(in: size)
+        interaction.pointerMoved(from: notes, to: right, in: size)
+        XCTAssertEqual(interaction.drag?.target, DockInteraction.Target(section: .apps, index: 2))
+        let during = interaction.layout(in: size)
+        XCTAssertEqual(during.bar.minX, before.bar.minX)
+        XCTAssertEqual(during.bar.maxX, before.bar.maxX)
+        XCTAssertEqual(try XCTUnwrap(during.gap).minX, try XCTUnwrap(during.frames[model.apps[1].id]).maxX + DockLayout.spacing, accuracy: 0.001)
+
+        interaction.pointerMoved(from: notes, to: left, in: size)
+        XCTAssertEqual(interaction.drag?.target, DockInteraction.Target(section: .apps, index: 1))
+        XCTAssertLessThan(try XCTUnwrap(interaction.layout(in: size).gap).maxX, try XCTUnwrap(interaction.layout(in: size).frames[model.apps[1].id]).minX)
+        interaction.pointerReleased(from: notes, in: size)
+        XCTAssertEqual(labels(model.apps), ["Safari", "Notes", "Flexible spacer", "Mail"])
+
+        drag(interaction, from: try center(of: model.apps[1].id, in: interaction), to: CGPoint(x: size.width - 60, y: size.height / 2))
+        XCTAssertEqual(labels(model.apps), ["Safari", "Flexible spacer", "Mail", "Notes"])
+    }
+
+    func testTheDropZoneFollowsTheStretchedBar() throws {
+        let (model, interaction, flex) = makeStretchedInteraction()
+        let layout = interaction.layout(in: size)
+        XCTAssertEqual(layout.dropZone.minX, layout.bar.minX - layout.tileSize)
+        // The far end of the bar is inside the drop zone; far above it, the item leaves the Dock.
+        let mail = try center(of: model.apps[2].id, in: interaction)
+        interaction.pointerMoved(from: mail, to: CGPoint(x: flex.maxX - 20, y: flex.midY), in: size)
+        XCTAssertNotNil(interaction.drag?.target)
+        interaction.pointerMoved(from: mail, to: CGPoint(x: flex.midX, y: flex.midY - 250), in: size)
+        XCTAssertNil(interaction.drag?.target)
+        interaction.pointerReleased(from: mail, in: size)
+        XCTAssertEqual(labels(model.apps), ["Safari", "Flexible spacer", "Notes"])
+    }
+
+    func testGrabbingAStretchedSpacerCentersItsBlockUnderThePointer() throws {
+        let (model, interaction, flex) = makeStretchedInteraction()
+        let flexID = model.apps[1].id
+        // Grabbed at its far end, with a group: the block of the spacer follows the pointer.
+        model.select(model.apps[0].id)
+        model.select(flexID, .toggle)
+        let grab = CGPoint(x: flex.maxX - 10, y: flex.midY)
+        interaction.pointerMoved(from: grab, to: CGPoint(x: grab.x, y: grab.y - 30), in: size)
+        let dragged = try XCTUnwrap(interaction.drag)
+        XCTAssertEqual(dragged.tileIDs, [model.apps[0].id, flexID])
+        XCTAssertEqual(try XCTUnwrap(dragged.center(of: flexID, in: interaction.layout(in: size))).x, grab.x, accuracy: 0.001)
+        // The group closes up with the spacer at its display length, a full spacer's: Safari sits one cell before it.
+        let tile = interaction.layout(in: size).tileSize
+        let safari = try XCTUnwrap(dragged.center(of: model.apps[0].id, in: interaction.layout(in: size)))
+        XCTAssertEqual(grab.x - safari.x, DockLayout.cellLength(of: .item, tileSize: tile) / 2 + DockLayout.spacing + DockLayout.cellLength(of: .spacer, tileSize: tile) / 2, accuracy: 0.001)
+        interaction.pointerReleased(from: grab, in: size)
+    }
+
+    func testDragOutAStretchedSpacerRemovesIt() throws {
+        let (model, interaction, flex) = makeStretchedInteraction()
+        let grab = CGPoint(x: flex.maxX - 10, y: flex.midY)
+        drag(interaction, from: grab, to: CGPoint(x: grab.x, y: grab.y - 250))
+        XCTAssertEqual(labels(model.apps), ["Safari", "Mail", "Notes"])
+    }
+
+    func testAFlexibleSpacerFromTheTrayIntoAStretchedDock() throws {
+        let (model, interaction, flex) = makeStretchedInteraction()
+        let cell = try XCTUnwrap(interaction.tray(in: size).cells.first { $0.kind == .flexSpacer })
+        drag(interaction, from: CGPoint(x: cell.frame.midX, y: cell.frame.midY), to: CGPoint(x: flex.midX + 30, y: flex.midY))
+        XCTAssertEqual(labels(model.apps), ["Safari", "Flexible spacer", "Flexible spacer", "Mail", "Notes"])
+    }
+
+    func testTheOpenAppsStayAfterAStretchedSpacer() throws {
+        openApps = [URL(fileURLWithPath: "/Applications/Maps.app")]
+        let (model, interaction, flex) = makeStretchedInteraction()
+        let layout = interaction.layout(in: size)
+        let maps = try XCTUnwrap(layout.frames[try XCTUnwrap(model.transientApps.first).id])
+        let downloads = try XCTUnwrap(layout.frames[model.others[0].id])
+        let notes = try XCTUnwrap(layout.frames[model.apps[3].id])
+        XCTAssertGreaterThan(maps.minX, notes.maxX)
+        XCTAssertGreaterThan(flex.maxX, flex.minX + 300)
+        XCTAssertEqual(downloads.maxX, layout.bar.maxX - DockLayout.barPadding, accuracy: 0.001)
+        // Still out of reach of the gesture.
+        let start = CGPoint(x: maps.midX, y: maps.midY)
+        interaction.pointerMoved(from: start, to: CGPoint(x: start.x - 100, y: start.y), in: size)
+        XCTAssertNil(interaction.drag)
+        // A spacer dropped past the separator joins the folders, the bar still spanning the whole length.
+        let cell = try XCTUnwrap(interaction.tray(in: size).cells.first { $0.kind == .spacer })
+        drag(interaction, from: CGPoint(x: cell.frame.midX, y: cell.frame.midY), to: CGPoint(x: downloads.midX + 10, y: downloads.midY))
+        XCTAssertEqual(labels(model.others), ["Downloads", "Spacer"])
+        XCTAssertEqual(interaction.layout(in: size).bar.maxX, size.width - DockLayout.margin)
+    }
+
     func testSpacerReleasedOutsideTheDockIsNotAdded() throws {
         let (model, interaction) = makeInteraction()
         let cell = try XCTUnwrap(interaction.tray(in: size).cells.first)
@@ -196,6 +333,14 @@ final class BottomDockInteractionTests: ModelTestCase {
         let cell = try XCTUnwrap(interaction.tray(in: size).cells.first { $0.kind == .smallSpacer })
         interaction.pointerReleased(from: CGPoint(x: cell.frame.midX, y: cell.frame.midY), in: size)
         XCTAssertEqual(labels(model.apps), ["Safari", "Small spacer", "Mail", "Notes"])
+    }
+
+    func testClickOnTheFlexibleCellOfTheTrayAddsAFlexSpacer() throws {
+        let (model, interaction) = makeInteraction()
+        model.select(model.apps[0].id)
+        let cell = try XCTUnwrap(interaction.tray(in: size).cells.first { $0.kind == .flexSpacer })
+        interaction.pointerReleased(from: CGPoint(x: cell.frame.midX, y: cell.frame.midY), in: size)
+        XCTAssertEqual(labels(model.apps), ["Safari", "Flexible spacer", "Mail", "Notes"])
     }
 
     func testAStaleDragIsDroppedWhenANewPressStarts() throws {

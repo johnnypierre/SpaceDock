@@ -20,13 +20,11 @@ struct SavedLayout: Identifiable, Hashable {
 
 /// The files SpaceDock keeps in its support directory. Each holds both sections of the Dock,
 /// in the format `defaults import com.apple.dock <file>` expects:
-/// - `Backups/`: the state before each write, the most recent ones only;
+/// - `Backups/`: the state before each write, the most recent ones only (see `BackupRetention`);
 /// - `backup-original.plist`: the state before the very first write, never overwritten;
 /// - `Layouts/<name>.plist`: the layouts saved by the user.
 struct DockArchive {
     typealias Sections = (apps: [[String: Any]], others: [[String: Any]])
-
-    static let historyLimit = 10
 
     let directory: URL
 
@@ -115,13 +113,13 @@ struct DockArchive {
         return DockBackup(url: originalURL, date: date, isOriginal: true)
     }
 
-    /// Deletes the backups beyond the most recent ones, but never `written`: the backup of the write just made
+    /// Deletes the backups beyond the `limit` most recent ones, but never `written`: the backup of the write just made
     /// holds the only copy of the state it replaced, even when it sorts last because the clock went back.
-    /// The original is not part of the history.
-    func pruneBackups(keeping written: URL) {
+    /// It counts toward `limit`, which is never taken below 1. The original is not part of the history.
+    func pruneBackups(keeping written: URL, limit: Int) {
         // Compared by name: both are in the backups directory, but the listing may spell its path another way.
         let others = backups().filter { $0.url.lastPathComponent != written.lastPathComponent }
-        for backup in others.dropFirst(Self.historyLimit - 1) {
+        for backup in others.dropFirst(max(limit, 1) - 1) {
             try? FileManager.default.removeItem(at: backup.url)
         }
     }

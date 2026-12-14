@@ -40,6 +40,19 @@ final class FakeDockStore: DockStore {
     }
 }
 
+/// Preferences held in memory: the tests never read or write the real ones.
+final class MemoryPreferenceStore: PreferenceStore {
+    var values: [String: Any] = [:]
+
+    func value(forKey key: String) -> Any? {
+        values[key]
+    }
+
+    func set(_ value: Any?, forKey key: String) {
+        values[key] = value
+    }
+}
+
 enum Raw {
     static func app(_ name: String) -> [String: Any] {
         [
@@ -63,6 +76,11 @@ enum Raw {
 
     static func spacer(small: Bool = false) -> [String: Any] {
         ["tile-type": small ? "small-spacer-tile" : "spacer-tile", "tile-data": [String: Any]()]
+    }
+
+    /// As the Dock may write it: no `tile-data`, plus a key SpaceDock knows nothing about.
+    static func flexSpacer() -> [String: Any] {
+        ["tile-type": "flex-spacer-tile", "GUID": 4242]
     }
 }
 

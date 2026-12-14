@@ -16,6 +16,19 @@ final class DockTileTests: XCTestCase {
         XCTAssertEqual(DockTile.spacer(.spacer).raw["tile-type"] as? String, "spacer-tile")
     }
 
+    func testFlexSpacer() {
+        let flex = DockTile(raw: Raw.flexSpacer())
+        XCTAssertEqual(flex.kind, .flexSpacer)
+        XCTAssertEqual(flex.label, "Flexible spacer")
+        XCTAssertNil(flex.icon)
+        XCTAssertEqual(DockTile.identity(of: Raw.flexSpacer()), "flex-spacer-tile|")
+
+        let made = DockTile.spacer(.flexSpacer)
+        XCTAssertEqual(made.kind, .flexSpacer)
+        XCTAssertEqual(made.raw["tile-type"] as? String, "flex-spacer-tile")
+        XCTAssertEqual(TileKind.spacers, [.spacer, .smallSpacer, .flexSpacer])
+    }
+
     func testItemLabels() {
         XCTAssertEqual(DockTile(raw: Raw.app("Mail")).kind, .item)
         XCTAssertEqual(DockTile(raw: Raw.app("Mail")).label, "Mail")
@@ -59,12 +72,19 @@ final class DockTileTests: XCTestCase {
         XCTAssertEqual(DockTile.identity(of: filledIn), DockTile.identity(of: Raw.app("Mail")))
     }
 
-    func testResized() throws {
-        let spacer = DockTile(raw: Raw.spacer())
-        let small = try XCTUnwrap(spacer.resized())
-        XCTAssertEqual(small.kind, .smallSpacer)
-        XCTAssertEqual(small.id, spacer.id)
-        XCTAssertEqual(small.resized()?.kind, .spacer)
-        XCTAssertNil(DockTile(raw: Raw.app("Mail")).resized())
+    func testConverted() throws {
+        for from in TileKind.spacers {
+            for to in TileKind.spacers {
+                let tile = DockTile(raw: Raw.flexSpacer()).converted(to: from)
+                let converted = try XCTUnwrap(tile?.converted(to: to), "\(from) to \(to)")
+                XCTAssertEqual(converted.kind, to)
+                XCTAssertEqual(converted.id, tile?.id)
+                XCTAssertEqual(converted.raw["tile-type"] as? String, to.tileType)
+                XCTAssertEqual(converted.raw["GUID"] as? Int, 4242, "The rest of the tile is kept")
+            }
+        }
+        let mail = DockTile(raw: Raw.app("Mail"))
+        XCTAssertNil(mail.converted(to: .spacer))
+        XCTAssertNil(DockTile(raw: Raw.spacer()).converted(to: .item))
     }
 }

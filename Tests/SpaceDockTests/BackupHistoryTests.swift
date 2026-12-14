@@ -24,7 +24,7 @@ final class BackupHistoryTests: ModelTestCase {
         for _ in 0..<12 {
             applySpacer(model)
         }
-        XCTAssertEqual(model.backups.count, DockArchive.historyLimit)
+        XCTAssertEqual(model.backups.count, BackupRetention.defaultLimit)
         let files = try FileManager.default.contentsOfDirectory(atPath: archive.backupsDirectory.path)
         XCTAssertEqual(files.count, 10)
         // Most recent first: the newest holds the state before the 12th apply, with 11 spacers.
@@ -40,13 +40,102 @@ final class BackupHistoryTests: ModelTestCase {
         clock -= 24 * 60 * 60
         applySpacer(model)
 
-        XCTAssertEqual(model.backups.count, DockArchive.historyLimit)
+        XCTAssertEqual(model.backups.count, BackupRetention.defaultLimit)
         // Dated before the others, it sorts last, and is still there.
         let written = try XCTUnwrap(model.backups.last)
         XCTAssertEqual(written.date, clock)
         XCTAssertEqual(spacerCount(written), 10, "the state the 11th apply replaced")
         // The oldest of the others made room for it.
         XCTAssertEqual(model.backups.dropLast().map(spacerCount), (1...9).reversed().map { Optional($0) })
+    }
+
+    // MARK: - Retention
+
+    func testKeepsAsManyBackupsAsTheLimit() {
+        let model = makeModel()
+        model.historyLimit = { 5 }
+        for _ in 0..<8 {
+            applySpacer(model)
+        }
+        XCTAssertEqual(model.backups.count, 5)
+        XCTAssertEqual(model.backups.map(spacerCount), (3...7).reversed().map { Optional($0) })
+    }
+
+    func testLoweringTheLimitAppliesAtTheNextWrite() {
+        let model = makeModel()
+        for _ in 0..<10 {
+            applySpacer(model)
+        }
+        model.historyLimit = { 5 }
+        XCTAssertEqual(model.backups.count, 10, "nothing is deleted until a backup is made")
+        applySpacer(model)
+        XCTAssertEqual(model.backups.count, 5)
+        XCTAssertEqual(model.backups.map(spacerCount), (6...10).reversed().map { Optional($0) })
+    }
+
+    func testRaisingTheLimitKeepsMore() {
+        let model = makeModel()
+        model.historyLimit = { 5 }
+        for _ in 0..<7 {
+            applySpacer(model)
+        }
+        model.historyLimit = { 8 }
+        for _ in 0..<5 {
+            applySpacer(model)
+        }
+        XCTAssertEqual(model.backups.count, 8)
+    }
+
+    func testRestoreAlsoFollowsTheLimit() throws {
+        let model = makeModel()
+        model.historyLimit = { 5 }
+        for _ in 0..<5 {
+            applySpacer(model)
+        }
+        model.restore(try XCTUnwrap(model.backups.last))
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.backups.count, 5)
+    }
+
+    func testPruningKeepsTheBackupJustWrittenAtTheSmallestLimit() throws {
+        let model = makeModel()
+        model.historyLimit = { BackupRetention.range.lowerBound }
+        for _ in 0..<5 {
+            applySpacer(model)
+        }
+        clock -= 24 * 60 * 60
+        applySpacer(model)
+
+        let written = try XCTUnwrap(model.backups.last)
+        XCTAssertEqual(written.date, clock, "dated before the others, it sorts last, and is still there")
+        XCTAssertEqual(spacerCount(written), 5)
+        XCTAssertEqual(model.backups.count, 5)
+    }
+
+    func testPruningNeverDeletesTheBackupJustWrittenWhateverTheLimit() throws {
+        for limit in [1, 0, -3] {
+            let directory = directory.appendingPathComponent("limit\(limit)", isDirectory: true)
+            let archive = DockArchive(directory: directory)
+            let sections = (store.apps, store.others)
+            let recent = try archive.saveBackup(sections, at: clock)
+            _ = try archive.saveBackup(sections, at: clock + 60)
+            let written = try archive.saveBackup(sections, at: clock - 3600)
+
+            archive.pruneBackups(keeping: written, limit: limit)
+
+            XCTAssertEqual(archive.backups().map(\.url.lastPathComponent), [written.lastPathComponent], "limit \(limit)")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: recent.path))
+        }
+    }
+
+    func testPruningLeavesTheOriginalAlone() throws {
+        let model = makeModel()
+        model.historyLimit = { 5 }
+        for _ in 0..<8 {
+            applySpacer(model)
+        }
+        XCTAssertNotNil(model.originalBackup)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: archive.originalURL.path))
     }
 
     func testOriginalIsNeverOverwrittenNorPruned() throws {

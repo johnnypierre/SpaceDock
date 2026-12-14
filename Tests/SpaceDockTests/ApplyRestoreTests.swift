@@ -23,6 +23,25 @@ final class ApplyRestoreTests: ModelTestCase {
         XCTAssertNotNil(model.originalBackup)
     }
 
+    func testFlexSpacerIsWrittenBackUnchanged() throws {
+        let flex = Raw.flexSpacer()
+        store.apps = [Raw.app("Safari"), flex, Raw.app("Mail")]
+        let model = makeModel()
+        XCTAssertEqual(labels(model.apps), ["Safari", "Flexible spacer", "Mail"])
+        XCTAssertFalse(model.dirty)
+
+        model.move([model.apps[0].id], to: .apps, at: 2)
+        model.saveLayout(named: "Flex")
+        model.apply()
+
+        XCTAssertNil(model.errorMessage)
+        assertSame(store.apps, [flex, Raw.app("Mail"), Raw.app("Safari")])
+        let layout = try XCTUnwrap(DockArchive.read(try XCTUnwrap(model.layouts.first).url))
+        assertSame(layout.apps, store.apps)
+        let backup = try XCTUnwrap(DockArchive.read(try XCTUnwrap(model.backups.first).url))
+        assertSame(backup.apps, [Raw.app("Safari"), flex, Raw.app("Mail")])
+    }
+
     func testConflict() {
         let model = makeModel()
         model.insertSpacer(.spacer, in: .apps, at: 1)

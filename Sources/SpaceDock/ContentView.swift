@@ -204,7 +204,13 @@ private struct DockCanvas: View {
         // Under the tile, unless that runs off the bottom of the drawing area: a tile pulled off the end
         // of a Dock on the side can come close to it.
         let labelBelow = center.y + layout.tileSize / 2 + DockLayout.cellPadding + 32 <= canvas.height
-        return TileView(tile: tile, size: layout.tileSize, selected: model.selection.contains(tile.id), vertical: layout.edge.isVertical)
+        // A flexible spacer in the Dock stretches with its frame; the one being dragged is back to its compact size.
+        let stretched = tile.kind == .flexSpacer && drag == nil
+            ? (layout.edge.isVertical ? frame.height : frame.width) - 2 * DockLayout.cellPadding : nil
+        return TileView(
+            tile: tile, size: layout.tileSize, selected: model.selection.contains(tile.id),
+            vertical: layout.edge.isVertical, along: stretched
+        )
             .opacity(leaving ? 0.55 : 1)
             .overlay(alignment: labelBelow ? .bottom : .top) {
                 // A single label for a group, under the pointer.
@@ -255,17 +261,14 @@ private struct DockCanvas: View {
     @ViewBuilder
     private func menu(for tile: DockTile) -> some View {
         // New spacers go right after the clicked item.
-        Button("Add Spacer") { model.insertSpacer(.spacer, nextTo: tile.id, after: true) }
-        Button("Add Small Spacer") { model.insertSpacer(.smallSpacer, nextTo: tile.id, after: true) }
-        switch tile.kind {
-        case .spacer:
+        ForEach(TileKind.spacers, id: \.self) { kind in
+            Button(kind.addTitle) { model.insertSpacer(kind, nextTo: tile.id, after: true) }
+        }
+        if tile.kind != .item {
             Divider()
-            Button("Convert to Small Spacer") { model.toggleSpacerSize(tile.id) }
-        case .smallSpacer:
-            Divider()
-            Button("Convert to Spacer") { model.toggleSpacerSize(tile.id) }
-        case .item:
-            EmptyView()
+            ForEach(TileKind.spacers.filter { $0 != tile.kind }, id: \.self) { kind in
+                Button(kind.convertTitle) { model.convertSpacer(tile.id, to: kind) }
+            }
         }
     }
 
@@ -278,10 +281,7 @@ private struct DockCanvas: View {
             .position(x: tray.frame.midX, y: tray.frame.midY)
         ForEach(tray.cells) { cell in
             VStack(spacing: 6) {
-                SpacerBlock(
-                    width: DockLayout.units(of: cell.kind) * TrayLayout.blockSize,
-                    height: TrayLayout.blockSize
-                )
+                SpacerBlock(kind: cell.kind, tileSize: TrayLayout.blockSize, vertical: false)
                 Text(verbatim: cell.kind.name)
                     .font(.caption)
                     .foregroundColor(.white.opacity(0.85))
@@ -300,6 +300,8 @@ private struct TileView: View {
     let size: CGFloat
     let selected: Bool
     let vertical: Bool
+    /// Length of a stretched spacer along the Dock; nil for its natural length.
+    var along: CGFloat?
 
     var body: some View {
         content
@@ -313,8 +315,8 @@ private struct TileView: View {
     @ViewBuilder
     private var content: some View {
         switch tile.kind {
-        case .spacer, .smallSpacer:
-            SpacerBlock(kind: tile.kind, tileSize: size, vertical: vertical)
+        case .spacer, .smallSpacer, .flexSpacer:
+            SpacerBlock(kind: tile.kind, tileSize: size, vertical: vertical, along: along)
         case .item:
             if let icon = tile.icon {
                 Image(nsImage: icon)
@@ -332,19 +334,20 @@ private struct TileView: View {
 }
 
 /// An empty space, drawn with a dashed outline: invisible in the Dock, but here it has to be grabbable.
+/// A flexible one carries an arrow along the Dock, to tell it from the other spacers.
 private struct SpacerBlock: View {
+    let kind: TileKind
     let width: CGFloat
     let height: CGFloat
+    let vertical: Bool
 
-    init(width: CGFloat, height: CGFloat) {
-        self.width = width
-        self.height = height
-    }
-
-    /// A spacer as the Dock lays it out: its length runs along the Dock.
-    init(kind: TileKind, tileSize: CGFloat, vertical: Bool) {
-        let length = DockLayout.units(of: kind) * tileSize
-        self.init(width: vertical ? tileSize : length, height: vertical ? length : tileSize)
+    /// A spacer: its length runs along the Dock, `along` if it is stretched, its display length otherwise.
+    init(kind: TileKind, tileSize: CGFloat, vertical: Bool, along: CGFloat? = nil) {
+        let length = along ?? DockLayout.displayUnits(of: kind) * tileSize
+        self.kind = kind
+        self.vertical = vertical
+        width = vertical ? tileSize : length
+        height = vertical ? length : tileSize
     }
 
     var body: some View {
@@ -352,7 +355,35 @@ private struct SpacerBlock: View {
             .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
             .foregroundColor(Color.white.opacity(0.6))
             .background(RoundedRectangle(cornerRadius: min(8, width * 0.3)).fill(Color.white.opacity(0.06)))
+            .overlay {
+                if kind == .flexSpacer {
+                    Image(systemName: vertical ? "arrow.up.and.down" : "arrow.left.and.right")
+                        .font(.system(size: min(width, height) * 0.36, weight: .medium))
+                        .foregroundColor(Color.white.opacity(0.6))
+                }
+            }
             .frame(width: width, height: height)
+    }
+}
+
+extension TileKind {
+    /// Menu titles: written out as literals so that they stay in the strings files.
+    var addTitle: LocalizedStringKey {
+        switch self {
+        case .spacer: return "Add Spacer"
+        case .smallSpacer: return "Add Small Spacer"
+        case .flexSpacer: return "Add Flexible Spacer"
+        case .item: return ""
+        }
+    }
+
+    var convertTitle: LocalizedStringKey {
+        switch self {
+        case .spacer: return "Convert to Spacer"
+        case .smallSpacer: return "Convert to Small Spacer"
+        case .flexSpacer: return "Convert to Flexible Spacer"
+        case .item: return ""
+        }
     }
 }
 

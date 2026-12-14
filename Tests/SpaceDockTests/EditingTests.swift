@@ -22,6 +22,17 @@ final class EditingTests: ModelTestCase {
         XCTAssertEqual(labels(model.others), ["Downloads", "Small spacer"])
     }
 
+    func testInsertFlexSpacerInEitherSection() {
+        let model = makeModel()
+        model.insertSpacer(.flexSpacer, in: .apps, at: 1)
+        XCTAssertEqual(model.selectedTiles.map(\.kind), [.flexSpacer])
+        model.addSpacer(.flexSpacer)
+        model.insertSpacer(.flexSpacer, in: .others, at: 0)
+        XCTAssertEqual(labels(model.apps), ["Safari", "Flexible spacer", "Flexible spacer", "Mail", "Notes"])
+        XCTAssertEqual(labels(model.others), ["Flexible spacer", "Downloads"])
+        XCTAssertEqual(store.apps.count, 3, "Nothing is written before Apply")
+    }
+
     func testInsertSpacerNextToAnItem() {
         let model = makeModel()
         let mail = model.apps[1].id
@@ -61,24 +72,42 @@ final class EditingTests: ModelTestCase {
         XCTAssertEqual(labels(model.others), [])
     }
 
-    func testToggleSpacerSize() {
+    func testConvertSpacer() {
         let model = makeModel()
         model.insertSpacer(.spacer, in: .apps, at: 1)
         let id = model.apps[1].id
-        model.toggleSpacerSize(id)
-        XCTAssertEqual(model.apps[1].kind, .smallSpacer)
-        XCTAssertEqual(model.apps[1].id, id)
-        model.toggleSpacerSize(id)
-        XCTAssertEqual(model.apps[1].kind, .spacer)
-
+        // Every conversion between the three kinds is one edit that keeps the tile.
+        let path: [TileKind] = [.smallSpacer, .flexSpacer, .spacer, .flexSpacer, .smallSpacer, .spacer]
+        for kind in path {
+            model.convertSpacer(id, to: kind)
+            XCTAssertEqual(model.apps[1].kind, kind)
+            XCTAssertEqual(model.apps[1].id, id)
+        }
+        for kind in path.dropLast().reversed() {
+            model.undo()
+            XCTAssertEqual(model.apps[1].kind, kind, "Each conversion is an edit")
+        }
         model.undo()
-        XCTAssertEqual(model.apps[1].kind, .smallSpacer, "Each size change is an edit")
+        XCTAssertEqual(model.apps[1].kind, .spacer)
         model.redo()
+        XCTAssertEqual(model.apps[1].kind, .smallSpacer)
 
         let undoable = model.canUndo
-        model.toggleSpacerSize(model.apps[0].id)
+        model.convertSpacer(id, to: .smallSpacer)
+        XCTAssertEqual(model.canUndo, undoable, "Converting to its own kind changes nothing")
+        model.convertSpacer(model.apps[0].id, to: .flexSpacer)
         XCTAssertEqual(model.apps[0].kind, .item)
+        model.convertSpacer(id, to: .item)
+        XCTAssertEqual(model.apps[1].kind, .smallSpacer)
         XCTAssertEqual(model.canUndo, undoable)
+    }
+
+    func testConvertingAFlexSpacerInTheFolders() {
+        store.others = [Raw.folder("Downloads"), Raw.flexSpacer()]
+        let model = makeModel()
+        model.convertSpacer(model.others[1].id, to: .spacer)
+        XCTAssertEqual(labels(model.others), ["Downloads", "Spacer"])
+        XCTAssertEqual(model.others[1].raw["GUID"] as? Int, 4242)
     }
 
     func testUndoRedo() {

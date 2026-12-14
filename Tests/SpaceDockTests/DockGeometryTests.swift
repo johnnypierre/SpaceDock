@@ -23,7 +23,245 @@ final class DockGeometryTests: XCTestCase {
         XCTAssertEqual(layout.frames[try XCTUnwrap(others[0].id)]?.minX, 522.5)
         XCTAssertNil(layout.transientSeparator)
         XCTAssertEqual(layout.dropZone, layout.bar.insetBy(dx: -56, dy: -56 * 0.6))
-        XCTAssertEqual(TrayLayout(in: CGSize(width: 900, height: 450)).frame, CGRect(x: 334, y: 236, width: 232, height: 92))
+        // Three cells now: wider than the two it had (232), at the same height and distance from the bar.
+        XCTAssertEqual(TrayLayout(in: CGSize(width: 900, height: 450)).frame, CGRect(x: 286, y: 236, width: 328, height: 92))
+    }
+
+    /// Frames and bars measured on the layout as it was before flexible spacers existed: no flexible
+    /// spacer, no change, whatever the other kinds of tile.
+    func testGeometryWithoutAFlexibleSpacerIsUnchanged() throws {
+        func slot(_ kind: TileKind) -> Slot { Slot(id: UUID(), kind: kind) }
+        let apps = [slot(.item), slot(.spacer), slot(.item), slot(.smallSpacer), slot(.item)]
+        let transient = items(2), others = [slot(.item), slot(.spacer)]
+
+        let bottom = DockLayout(apps: apps, transient: transient, others: others, in: CGSize(width: 900, height: 450))
+        XCTAssertEqual(bottom.tileSize, 56)
+        XCTAssertEqual(bottom.bar, CGRect(x: 154, y: 122, width: 592, height: 78))
+        XCTAssertEqual(bottom.transientSeparator, CGRect(x: 454, y: 130, width: 13, height: 62))
+        XCTAssertEqual(bottom.separator, CGRect(x: 597, y: 130, width: 13, height: 62))
+        XCTAssertEqual(bottom.frames[try XCTUnwrap(apps[1].id)], CGRect(x: 226, y: 130, width: 62, height: 62))
+        XCTAssertEqual(bottom.frames[try XCTUnwrap(apps[3].id)], CGRect(x: 354, y: 130, width: 34, height: 62))
+        XCTAssertEqual(bottom.frames[try XCTUnwrap(transient[0].id)], CGRect(x: 469, y: 130, width: 62, height: 62))
+        XCTAssertEqual(bottom.frames[try XCTUnwrap(others[1].id)], CGRect(x: 676, y: 130, width: 62, height: 62))
+        XCTAssertEqual(bottom.dropZone, bottom.bar.insetBy(dx: -56, dy: -56 * 0.6))
+
+        let left = DockLayout(apps: apps, transient: transient, others: others, in: CGSize(width: 640, height: 560), edge: .left)
+        XCTAssertEqual(left.tileSize, 46)
+        XCTAssertEqual(left.bar, CGRect(x: 24, y: 26.5, width: 68, height: 507))
+        XCTAssertEqual(left.frames[try XCTUnwrap(apps[3].id)], CGRect(x: 32, y: 196.5, width: 52, height: 29))
+        XCTAssertEqual(left.frames[try XCTUnwrap(others[1].id)], CGRect(x: 32, y: 473.5, width: 52, height: 52))
+        let right = DockLayout(apps: apps, transient: transient, others: others, in: CGSize(width: 640, height: 560), edge: .right)
+        XCTAssertEqual(right.bar, CGRect(x: 548, y: 26.5, width: 68, height: 507))
+        XCTAssertEqual(right.frames[try XCTUnwrap(apps[3].id)], CGRect(x: 556, y: 196.5, width: 52, height: 29))
+
+        // Tiles shrunk to fit.
+        let crowd = items(30) + [slot(.spacer), slot(.smallSpacer)], last = items(1)
+        let shrunk = DockLayout(apps: crowd, others: last, in: CGSize(width: 900, height: 450))
+        XCTAssertEqual(shrunk.tileSize, 17)
+        XCTAssertEqual(shrunk.bar, CGRect(x: 27.25, y: 141.5, width: 845.5, height: 39))
+        XCTAssertEqual(shrunk.frames[try XCTUnwrap(crowd[31].id)], CGRect(x: 810.25, y: 149.5, width: 14.5, height: 23))
+        XCTAssertEqual(shrunk.frames[try XCTUnwrap(last[0].id)], CGRect(x: 841.75, y: 149.5, width: 23, height: 23))
+    }
+
+    private func length(_ rect: CGRect, _ edge: DockEdge) -> CGFloat {
+        edge.isVertical ? rect.height : rect.width
+    }
+
+    private func end(_ rect: CGRect, _ edge: DockEdge) -> CGFloat {
+        edge.isVertical ? rect.maxY : rect.maxX
+    }
+
+    private func start(_ rect: CGRect, _ edge: DockEdge) -> CGFloat {
+        edge.isVertical ? rect.minY : rect.minX
+    }
+
+    /// The Dock stretches along its axis to the whole length of the preview, margins apart; the tiles
+    /// keep their size and the flexible spacer takes what they leave, with the bar's padding and the
+    /// spacing between cells as everywhere else.
+    func testAFlexibleSpacerStretchesTheDockAndTakesTheLeftover() throws {
+        let leading = items(3), flex = Slot(id: UUID(), kind: .flexSpacer), trailing = items(2)
+        let apps = leading + [flex] + trailing
+        for (edge, size) in [(DockEdge.bottom, CGSize(width: 900, height: 450)), (.bottom, CGSize(width: 1600, height: 450)),
+                             (.left, CGSize(width: 900, height: 640)), (.right, CGSize(width: 640, height: 900))] {
+            let layout = DockLayout(apps: apps, others: [], in: size, edge: edge)
+            let room = edge.isVertical ? size.height : size.width
+            XCTAssertEqual(layout.tileSize, DockLayout.maxTileSize, "\(edge) \(size)")
+            XCTAssertEqual(start(layout.bar, edge), DockLayout.margin, "\(edge) \(size)")
+            XCTAssertEqual(end(layout.bar, edge), room - DockLayout.margin, "\(edge) \(size)")
+            // Same thickness, and the same place across the Dock, as without the flexible spacer.
+            let plain = DockLayout(apps: leading + trailing, others: [], in: size, edge: edge)
+            XCTAssertEqual(edge.isVertical ? layout.bar.width : layout.bar.height, edge.isVertical ? plain.bar.width : plain.bar.height)
+            XCTAssertEqual(edge.isVertical ? layout.bar.minX : layout.bar.minY, edge.isVertical ? plain.bar.minX : plain.bar.minY)
+
+            // Pushed to the two ends, at their own size, with the flexible spacer between them.
+            let first = try XCTUnwrap(layout.frames[leading[0].id!]), last = try XCTUnwrap(layout.frames[trailing[1].id!])
+            let stretched = try XCTUnwrap(layout.frames[flex.id!]), before = try XCTUnwrap(layout.frames[leading[2].id!])
+            let after = try XCTUnwrap(layout.frames[trailing[0].id!])
+            XCTAssertEqual(start(first, edge), DockLayout.margin + DockLayout.barPadding, "\(edge) \(size)")
+            XCTAssertEqual(end(last, edge), room - DockLayout.margin - DockLayout.barPadding, "\(edge) \(size)")
+            XCTAssertEqual(length(first, edge), DockLayout.cellLength(of: .item, tileSize: layout.tileSize))
+            XCTAssertEqual(start(stretched, edge), end(before, edge) + DockLayout.spacing, "\(edge) \(size)")
+            XCTAssertEqual(end(stretched, edge) + DockLayout.spacing, start(after, edge), "\(edge) \(size)")
+            XCTAssertEqual(
+                length(stretched, edge),
+                length(layout.bar, edge) - 2 * DockLayout.barPadding - 5 * DockLayout.cellLength(of: .item, tileSize: layout.tileSize) - 5 * DockLayout.spacing,
+                accuracy: 0.001, "\(edge) \(size)"
+            )
+            XCTAssertGreaterThan(length(stretched, edge), DockLayout.cellLength(of: .flexSpacer, tileSize: layout.tileSize))
+            // Across the Dock, a flexible spacer is as thick as any tile.
+            XCTAssertEqual(edge.isVertical ? stretched.width : stretched.height, edge.isVertical ? first.width : first.height)
+        }
+    }
+
+    func testFlexibleSpacersShareTheLeftoverEqually() throws {
+        let apps = items(2) + [Slot(id: UUID(), kind: .flexSpacer)] + items(1) + [Slot(id: UUID(), kind: .flexSpacer)]
+        let others = [Slot(id: UUID(), kind: .flexSpacer)] + items(1)
+        for edge in [DockEdge.bottom, .left, .right] {
+            let size = CGSize(width: 1200, height: 700)
+            let layout = DockLayout(apps: apps, others: others, in: size, edge: edge)
+            let room = edge.isVertical ? size.height : size.width
+            let flexes = try (apps + others).filter { $0.kind == .flexSpacer }.map { try XCTUnwrap(layout.frames[$0.id!]) }
+            XCTAssertEqual(flexes.count, 3)
+            XCTAssertEqual(Set(flexes.map { length($0, edge) }).count, 1, "\(edge): equal shares")
+            XCTAssertEqual(start(layout.bar, edge), DockLayout.margin, "\(edge)")
+            XCTAssertEqual(end(layout.bar, edge), room - DockLayout.margin, "\(edge)")
+            let last = try XCTUnwrap(layout.frames[others[1].id!])
+            XCTAssertEqual(end(last, edge), room - DockLayout.margin - DockLayout.barPadding, accuracy: 0.001, "\(edge)")
+            XCTAssertEqual(layout.tileSize, DockLayout.maxTileSize, "\(edge)")
+        }
+    }
+
+    /// A flexible spacer in the folders section stretches the Dock like any other.
+    func testAFlexibleSpacerAmongTheFoldersStretchesTheDock() throws {
+        let apps = items(2), others = items(1) + [Slot(id: UUID(), kind: .flexSpacer)]
+        let layout = DockLayout(apps: apps, others: others, in: CGSize(width: 900, height: 450))
+        XCTAssertEqual(layout.bar.minX, DockLayout.margin)
+        XCTAssertEqual(layout.bar.maxX, 900 - DockLayout.margin)
+        let stretched = try XCTUnwrap(layout.frames[others[1].id!])
+        XCTAssertEqual(stretched.maxX, layout.bar.maxX - DockLayout.barPadding)
+        XCTAssertGreaterThan(stretched.width, 300)
+        XCTAssertLessThan(try XCTUnwrap(layout.separator).midX, stretched.minX)
+    }
+
+    /// Tiles shrink as before, counting a flexible spacer at its minimum (the width of a small spacer);
+    /// what rounding leaves goes to the flexible spacer, and a Dock too full to stretch overflows as it did.
+    func testAFullDockLeavesTheFlexibleSpacerItsMinimum() throws {
+        XCTAssertEqual(DockLayout.units(of: .flexSpacer), DockLayout.units(of: .smallSpacer))
+
+        let small = Slot(id: UUID(), kind: .smallSpacer), flex = Slot(id: UUID(), kind: .flexSpacer)
+        let crowd = items(30)
+        let size = CGSize(width: 900, height: 450)
+        for edge in [DockEdge.bottom, .left] {
+            let size = edge.isVertical ? CGSize(width: size.height, height: size.width) : size
+            // Same tile size as with a small spacer in its place.
+            let counted = DockLayout(apps: crowd + [flex], others: [], in: size, edge: edge)
+            let reference = DockLayout(apps: crowd + [small], others: [], in: size, edge: edge)
+            XCTAssertEqual(counted.tileSize, reference.tileSize, "\(edge)")
+            XCTAssertLessThan(counted.tileSize, DockLayout.maxTileSize, "\(edge)")
+            let room = edge.isVertical ? size.height : size.width
+            XCTAssertEqual(end(counted.bar, edge), room - DockLayout.margin, accuracy: 0.001, "\(edge)")
+            let frame = try XCTUnwrap(counted.frames[flex.id!])
+            let minimum = DockLayout.cellLength(of: .flexSpacer, tileSize: counted.tileSize)
+            XCTAssertGreaterThanOrEqual(length(frame, edge), minimum, "\(edge)")
+            // Only what rounding the tile size down left: less than one tile.
+            XCTAssertLessThan(length(frame, edge) - minimum, counted.tileSize, "\(edge)")
+        }
+
+        // Too many tiles even at their smallest: the spacer stays at its minimum, nothing is squeezed,
+        // and the bar is as long as without a flexible spacer.
+        let packed = items(60)
+        for edge in [DockEdge.bottom, .right] {
+            let counted = DockLayout(apps: packed + [flex], others: [], in: size, edge: edge)
+            let reference = DockLayout(apps: packed + [small], others: [], in: size, edge: edge)
+            XCTAssertEqual(counted.tileSize, DockLayout.minTileSize, "\(edge)")
+            XCTAssertEqual(counted.bar, reference.bar, "\(edge)")
+            XCTAssertEqual(try XCTUnwrap(counted.frames[flex.id!]), try XCTUnwrap(reference.frames[small.id!]), "\(edge)")
+            XCTAssertGreaterThan(length(counted.bar, edge), (edge.isVertical ? size.height : size.width) - 2 * DockLayout.margin)
+        }
+    }
+
+    /// Outside the Dock (tray, tile following the pointer), a flexible spacer is as long as a full spacer:
+    /// at its minimum it would hardly tell from a small spacer. Inside the Dock, the minimum is what counts.
+    func testABlockOutsideTheDockShowsAFlexibleSpacerAsLongAsAFullSpacer() {
+        XCTAssertEqual(DockLayout.displayUnits(of: .flexSpacer), DockLayout.units(of: .spacer))
+        XCTAssertEqual(DockLayout.units(of: .flexSpacer), DockLayout.units(of: .smallSpacer))
+        for kind in [TileKind.item, .spacer, .smallSpacer] {
+            XCTAssertEqual(DockLayout.displayUnits(of: kind), DockLayout.units(of: kind), "\(kind)")
+        }
+        XCTAssertEqual(
+            DockLayout.rowOffsets(of: [.flexSpacer, .item, .flexSpacer], tileSize: 40),
+            DockLayout.rowOffsets(of: [.spacer, .item, .spacer], tileSize: 40)
+        )
+    }
+
+    /// The smallest window counts a flexible spacer at its minimum, like the tile size does.
+    func testMinimumRoomCountsAFlexibleSpacerAtItsMinimum() {
+        let flex = Slot(id: UUID(), kind: .flexSpacer), small = Slot(id: UUID(), kind: .smallSpacer)
+        let crowd = items(40)
+        let room = DockLayout.minimumRoom(apps: crowd + [flex], transient: [], others: [])
+        XCTAssertEqual(room, DockLayout.minimumRoom(apps: crowd + [small], transient: [], others: []))
+        let layout = DockLayout(apps: crowd + [flex], others: [], in: CGSize(width: 640, height: room), edge: .left)
+        XCTAssertEqual(layout.tileSize, DockLayout.minTileSize)
+        XCTAssertEqual(layout.bar.minY, DockLayout.margin, accuracy: 0.001)
+        XCTAssertEqual(layout.bar.maxY, room - DockLayout.margin, accuracy: 0.001)
+    }
+
+    /// The gap opened under a dragged flexible spacer is a stretched slot like any other: the bar spans
+    /// the length, and the spacer already in the Dock shares the leftover with it.
+    func testTheGapOfAFlexibleSpacerStretches() throws {
+        let flex = Slot(id: UUID(), kind: .flexSpacer), apps = items(3)
+        for edge in [DockEdge.bottom, .left, .right] {
+            let size = CGSize(width: 900, height: 640)
+            let room = edge.isVertical ? size.height : size.width
+            let alone = DockLayout(apps: [apps[0], Slot(id: nil, kind: .flexSpacer)] + Array(apps[1...]), others: [], in: size, edge: edge)
+            let gap = try XCTUnwrap(alone.gap, "\(edge)")
+            XCTAssertEqual(end(alone.bar, edge), room - DockLayout.margin, "\(edge)")
+            XCTAssertGreaterThan(length(gap, edge), DockLayout.cellLength(of: .flexSpacer, tileSize: alone.tileSize), "\(edge)")
+            XCTAssertEqual(end(try XCTUnwrap(alone.frames[apps[2].id!]), edge), end(alone.bar, edge) - DockLayout.barPadding, "\(edge)")
+
+            let shared = DockLayout(apps: [apps[0], flex, Slot(id: nil, kind: .flexSpacer)] + Array(apps[1...]), others: [], in: size, edge: edge)
+            let existing = try XCTUnwrap(shared.frames[flex.id!]), opened = try XCTUnwrap(shared.gap)
+            XCTAssertEqual(length(existing, edge), length(opened, edge), accuracy: 0.001, "\(edge)")
+        }
+    }
+
+    func testTrayHasOneCellPerSpacerKind() throws {
+        let sizes = [CGSize(width: 900, height: 450), CGSize(width: 900, height: 360), CGSize(width: 640, height: 560)]
+        for size in sizes {
+            for edge in [DockEdge.bottom, .left, .right] {
+                let tray = TrayLayout(in: size, edge: edge)
+                XCTAssertEqual(tray.cells.map(\.kind), TileKind.spacers, "\(size) \(edge)")
+                // Side by side, same width, inside the box and centered in it, none touching the next.
+                XCTAssertEqual(Set(tray.cells.map(\.frame.width)), [TrayLayout.cellWidth])
+                XCTAssertEqual(Set(tray.cells.map(\.frame.minY)).count, 1)
+                for (before, after) in zip(tray.cells, tray.cells.dropFirst()) {
+                    XCTAssertEqual(before.frame.maxX, after.frame.minX, "\(size) \(edge)")
+                }
+                let cells = try XCTUnwrap(tray.cells.first).frame.union(try XCTUnwrap(tray.cells.last).frame)
+                XCTAssertTrue(tray.frame.contains(cells), "\(size) \(edge)")
+                XCTAssertEqual(cells.midX, tray.frame.midX, accuracy: 0.001, "\(size) \(edge)")
+                XCTAssertEqual(cells.midY, tray.frame.midY, accuracy: 0.001, "\(size) \(edge)")
+                // Inside the drawing area, and each kind found under its own cell.
+                XCTAssertTrue(CGRect(origin: .zero, size: size).contains(tray.frame), "\(size) \(edge)")
+                for cell in tray.cells {
+                    XCTAssertEqual(tray.kind(at: CGPoint(x: cell.frame.midX, y: cell.frame.midY)), cell.kind)
+                }
+                XCTAssertNil(tray.kind(at: CGPoint(x: tray.frame.minX - 1, y: tray.frame.midY)))
+            }
+        }
+    }
+
+    /// At the smallest window, the tray and the Dock don't touch, on any edge.
+    func testTrayStaysClearOfTheDockAtTheSmallestWindow() {
+        let slots = items(6) + [Slot(id: UUID(), kind: .spacer), Slot(id: UUID(), kind: .flexSpacer)]
+        for (edge, size) in [(DockEdge.bottom, CGSize(width: 900, height: 360)),
+                             (.left, CGSize(width: 640, height: 560)),
+                             (.right, CGSize(width: 640, height: 560))] {
+            let layout = DockLayout(apps: slots, others: items(1), in: size, edge: edge)
+            let tray = TrayLayout(in: size, edge: edge).frame
+            XCTAssertFalse(tray.intersects(layout.dropZone), "\(edge)")
+            XCTAssertTrue(CGRect(origin: .zero, size: size).contains(tray), "\(edge)")
+        }
     }
 
     func testEveryEdge() throws {

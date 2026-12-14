@@ -78,8 +78,9 @@ enum UpdateChecker {
 
     // MARK: Checks
 
-    static var automaticChecksEnabled: Bool {
-        UserDefaults.standard.object(forKey: autoCheckKey) as? Bool ?? true
+    /// On unless the user turned it off in the Settings window.
+    nonisolated static func automaticChecksEnabled(in store: PreferenceStore) -> Bool {
+        store.value(forKey: autoCheckKey) as? Bool ?? true
     }
 
     private static var currentVersion: String? {
@@ -90,7 +91,7 @@ enum UpdateChecker {
     /// at each launch and the unauthenticated GitHub rate limit is never an issue.
     static func checkAutomatically(demo: Bool) {
         let defaults = UserDefaults.standard
-        guard !demo, automaticChecksEnabled, let current = currentVersion,
+        guard !demo, automaticChecksEnabled(in: UserDefaultsStore()), let current = currentVersion,
               isCheckDue(lastCheck: defaults.object(forKey: lastCheckKey) as? Date, now: Date())
         else { return }
         defaults.set(Date(), forKey: lastCheckKey)
@@ -168,17 +169,14 @@ enum UpdateChecker {
     }
 }
 
-/// App menu, right after About.
+/// App menu, right after About. The automatic check is turned on and off in the Settings window.
 struct UpdateCommands: Commands {
-    /// Demo mode: no request is made, and the user's preferences are not written.
+    /// Demo mode: no request is made.
     let demo: Bool
-    @AppStorage(UpdateChecker.autoCheckKey) private var automaticChecks = true
 
     var body: some Commands {
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…") { UpdateChecker.checkManually() }
-                .disabled(demo)
-            Toggle("Automatically Check for Updates", isOn: $automaticChecks)
                 .disabled(demo)
         }
     }

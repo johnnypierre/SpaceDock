@@ -18,6 +18,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The Settings window's preferences.
+    let settings = AppSettings()
+    /// True while a relaunch waits on the quit: `applicationWillTerminate` then starts the new instance.
+    private var relaunching = false
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
@@ -31,6 +36,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.addButton(withTitle: String(localized: "Quit"))
         alert.addButton(withTitle: String(localized: "Cancel"))
         return alert.runModal() == .alertFirstButtonReturn ? .terminateNow : .terminateCancel
+    }
+
+    /// Quits by the usual path, which asks about unapplied changes, then opens the app again.
+    /// `terminate` returns only if the quit was cancelled, and no new instance is started then.
+    func relaunch() {
+        relaunching = true
+        NSApp.terminate(nil)
+        relaunching = false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if relaunching { Relaunch.start(opening: Bundle.main.bundlePath) }
     }
 }
 
@@ -54,10 +71,10 @@ struct DockCommands: Commands {
             Divider()
             Button("Add Apps or Folders…") { AddFilesPanel.show(adding: model) }
                 .disabled(asking)
-            Button("Add Spacer") { model.addSpacer(.spacer) }
-                .disabled(asking)
-            Button("Add Small Spacer") { model.addSpacer(.smallSpacer) }
-                .disabled(asking)
+            ForEach(TileKind.spacers, id: \.self) { kind in
+                Button(kind.addTitle) { model.addSpacer(kind) }
+                    .disabled(asking)
+            }
             Button("Remove All Spacers") { model.removeAllSpacers() }
                 .disabled(asking || !model.hasSpacers)
             Divider()
@@ -94,6 +111,9 @@ struct SpaceDockApp: App {
         .commands {
             DockCommands(model: appDelegate.model)
             UpdateCommands(demo: appDelegate.model.demo)
+        }
+        Settings {
+            SettingsView(settings: appDelegate.settings, demo: appDelegate.model.demo, relaunch: appDelegate.relaunch)
         }
     }
 }

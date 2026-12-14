@@ -254,6 +254,27 @@ final class SelectionTests: ModelTestCase {
         XCTAssertEqual(labels(model.others), ["Small spacer", "Downloads"])
     }
 
+    func testAFlexSpacerCountsAsASpacer() {
+        store.apps = [Raw.app("Safari"), Raw.flexSpacer(), Raw.app("Mail")]
+        store.others = [Raw.flexSpacer()]
+        let model = makeModel()
+        XCTAssertTrue(model.hasSpacers)
+
+        // It selects, moves and goes away like the other spacers.
+        model.select(model.apps[1].id)
+        model.moveSelection(by: 1)
+        XCTAssertEqual(labels(model.apps), ["Safari", "Mail", "Flexible spacer"])
+        model.move(Array(model.selection), to: .others, at: 0)
+        XCTAssertEqual(labels(model.others), ["Flexible spacer", "Flexible spacer"])
+
+        model.removeAllSpacers()
+        XCTAssertFalse(model.hasSpacers)
+        XCTAssertEqual(labels(model.apps), ["Safari", "Mail"])
+        XCTAssertEqual(model.others.count, 0)
+        model.undo()
+        XCTAssertEqual(model.others.count, 2, "Both came out in a single step")
+    }
+
     func testRemoveAllSpacersWithNoneIsNotAnEdit() {
         let model = makeModel()
         model.removeAllSpacers()

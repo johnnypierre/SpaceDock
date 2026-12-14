@@ -5,13 +5,23 @@ enum TileKind {
     case item          // app, folder, file, URL
     case spacer        // full-size empty space
     case smallSpacer   // half-size empty space
+    case flexSpacer    // empty space whose size the Dock decides
+
+    /// The empty spaces, in the order the tray and the menus list them.
+    static let spacers: [TileKind] = [.spacer, .smallSpacer, .flexSpacer]
 
     var tileType: String? {
         switch self {
         case .spacer: return "spacer-tile"
         case .smallSpacer: return "small-spacer-tile"
+        case .flexSpacer: return "flex-spacer-tile"
         case .item: return nil
         }
+    }
+
+    /// The kind of tile the Dock stores under this `tile-type`; any other type is an item.
+    init(tileType: String) {
+        self = Self.spacers.first { $0.tileType == tileType } ?? .item
     }
 
     /// What the preview calls a tile that has no name of its own.
@@ -19,6 +29,7 @@ enum TileKind {
         switch self {
         case .spacer: return String(localized: "Spacer")
         case .smallSpacer: return String(localized: "Small spacer")
+        case .flexSpacer: return String(localized: "Flexible spacer")
         case .item: return String(localized: "Item")
         }
     }
@@ -39,18 +50,12 @@ struct DockTile: Identifiable {
         self.id = id
         self.raw = raw
         target = Self.target(of: raw)
-        let type = raw["tile-type"] as? String ?? ""
-        switch type {
-        case "spacer-tile":
-            kind = .spacer
-            label = TileKind.spacer.name
+        kind = TileKind(tileType: raw["tile-type"] as? String ?? "")
+        switch kind {
+        case .spacer, .smallSpacer, .flexSpacer:
+            label = kind.name
             icon = nil
-        case "small-spacer-tile":
-            kind = .smallSpacer
-            label = TileKind.smallSpacer.name
-            icon = nil
-        default:
-            kind = .item
+        case .item:
             let data = raw["tile-data"] as? [String: Any] ?? [:]
             let path = DockTile.path(from: data)
             label = (data["file-label"] as? String)
@@ -65,16 +70,11 @@ struct DockTile: Identifiable {
         DockTile(raw: ["tile-data": [String: Any](), "tile-type": kind.tileType ?? "spacer-tile"])
     }
 
-    /// The same spacer in the other size (spacer ↔ small spacer); nil for any other item.
-    func resized() -> DockTile? {
-        let other: TileKind
-        switch kind {
-        case .spacer: other = .smallSpacer
-        case .smallSpacer: other = .spacer
-        case .item: return nil
-        }
+    /// The same spacer as another kind of spacer; nil if this tile or `other` is not a spacer.
+    func converted(to other: TileKind) -> DockTile? {
+        guard kind != .item, let tileType = other.tileType else { return nil }
         var raw = raw
-        raw["tile-type"] = other.tileType
+        raw["tile-type"] = tileType
         return DockTile(raw: raw, id: id)
     }
 
@@ -160,6 +160,9 @@ final class DockModel: ObservableObject {
 
     /// Date of the backups. Replaced in tests, to make several backups in the same second or far apart.
     var now: () -> Date = { Date() }
+    /// How many backups the history keeps, read at each write: the user can change it while the app runs.
+    /// Tests keep the default, so that they don't depend on the stored preferences.
+    var historyLimit: () -> Int = { BackupRetention.defaultLimit }
     /// Replaced in tests, which must not fill the user's Trash.
     var moveToTrash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
 
@@ -174,7 +177,7 @@ final class DockModel: ObservableObject {
     private var appearance = DockAppearance()
     private var workspaceObservers: [NSObjectProtocol] = []
 
-    /// What tells two editing states apart: the order of the tiles and the size of the spacers.
+    /// What tells two editing states apart: the order of the tiles and the kind of the spacers.
     private struct Mark: Equatable {
         let id: UUID
         let kind: TileKind
@@ -219,6 +222,7 @@ final class DockModel: ObservableObject {
             let directory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
                 .appendingPathComponent("SpaceDock", isDirectory: true)
             self.init(store: SystemDockStore(), supportDirectory: directory, openApps: TransientApp.openAppURLs)
+            historyLimit = { BackupRetention.limit(in: UserDefaultsStore()) }
         }
     }
 
@@ -293,7 +297,7 @@ final class DockModel: ObservableObject {
             loadedFingerprint = Self.fingerprint(apps: rawApps, others: rawOthers)
             loadedMarks = marks
             didChange()
-            archive.pruneBackups(keeping: backup)
+            archive.pruneBackups(keeping: backup, limit: historyLimit())
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -310,7 +314,7 @@ final class DockModel: ObservableObject {
             }
             let backup = try saveBackup()
             try store.write(apps: saved.apps, others: saved.others)
-            archive.pruneBackups(keeping: backup)
+            archive.pruneBackups(keeping: backup, limit: historyLimit())
             reload()
         } catch {
             errorMessage = error.localizedDescription
@@ -478,14 +482,14 @@ final class DockModel: ObservableObject {
         }
     }
 
-    /// Turns a spacer into a small spacer, or the other way round.
-    func toggleSpacerSize(_ id: UUID) {
+    /// Turns a spacer into another kind of spacer, keeping its place and its identity.
+    func convertSpacer(_ id: UUID, to kind: TileKind) {
         guard let section = section(of: id) else { return }
         edit {
             mutate(section) { tiles in
                 guard let index = tiles.firstIndex(where: { $0.id == id }),
-                      let resized = tiles[index].resized() else { return }
-                tiles[index] = resized
+                      let converted = tiles[index].converted(to: kind) else { return }
+                tiles[index] = converted
             }
         }
     }
@@ -550,7 +554,7 @@ final class DockModel: ObservableObject {
         (apps + others).contains { $0.kind != .item }
     }
 
-    /// Removes every spacer and small spacer of both sections, as one edit.
+    /// Removes every spacer of both sections, whatever its kind, as one edit.
     func removeAllSpacers() {
         edit {
             apps.removeAll { $0.kind != .item }

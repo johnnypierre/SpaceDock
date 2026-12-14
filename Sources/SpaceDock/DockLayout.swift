@@ -31,7 +31,7 @@ struct DockLayout {
     let frames: [UUID: CGRect]
 
     init(apps: [Slot], transient: [Slot] = [], others: [Slot], in size: CGSize, edge: DockEdge = .bottom) {
-        let (units, fixed) = Self.measure(apps: apps, transient: transient, others: others)
+        let (units, fixed, flexible) = Self.measure(apps: apps, transient: transient, others: others)
 
         // Like the real Dock, tiles shrink when they don't all fit along the edge.
         let room = edge.isVertical ? size.height : size.width
@@ -40,7 +40,10 @@ struct DockLayout {
             : Self.maxTileSize
         let tileSize = min(Self.maxTileSize, max(Self.minTileSize, fitting))
         let cellThickness = tileSize + 2 * Self.cellPadding
-        let length = units * tileSize + fixed
+        let natural = units * tileSize + fixed
+        // With a flexible spacer, the bar takes the whole length and the flexible spacers share what is left.
+        let length = flexible > 0 ? max(natural, room - 2 * Self.margin) : natural
+        let stretch = flexible > 0 ? (length - natural) / CGFloat(flexible) : 0
         let thickness = cellThickness + 2 * Self.barPadding
         let across: CGFloat
         switch edge {
@@ -61,7 +64,7 @@ struct DockLayout {
         var frames: [UUID: CGRect] = [:]
         var gap: CGRect?
         func place(_ slot: Slot) {
-            let cellLength = Self.cellLength(of: slot.kind, tileSize: tileSize)
+            let cellLength = Self.cellLength(of: slot.kind, tileSize: tileSize) + (slot.kind == .flexSpacer ? stretch : 0)
             let frame = rect(along: position, across: cellAcross, length: cellLength, thickness: cellThickness)
             if let id = slot.id {
                 frames[id] = frame
@@ -89,8 +92,11 @@ struct DockLayout {
         self.frames = frames
     }
 
-    /// The length of the bar along the Dock: `units` tile sizes, plus `fixed`.
-    private static func measure(apps: [Slot], transient: [Slot], others: [Slot]) -> (units: CGFloat, fixed: CGFloat) {
+    /// The length of the bar along the Dock when no spacer stretches: `units` tile sizes, plus `fixed`;
+    /// and how many of the slots are flexible spacers, counted at their minimum in `units`.
+    private static func measure(
+        apps: [Slot], transient: [Slot], others: [Slot]
+    ) -> (units: CGFloat, fixed: CGFloat, flexible: Int) {
         let slots = apps + transient + others
         let units = slots.reduce(0) { $0 + Self.units(of: $1.kind) }
         let separators = (transient.isEmpty ? 0 : 1) + (others.isEmpty ? 0 : 1)
@@ -99,28 +105,49 @@ struct DockLayout {
             + CGFloat(slots.count) * 2 * cellPadding
             + CGFloat(separators) * separatorWidth
             + CGFloat(max(elements - 1, 0)) * spacing
-        return (units, fixed)
+        return (units, fixed, slots.filter { $0.kind == .flexSpacer }.count)
     }
 
     /// Room along the edge that the Dock needs with its tiles at their smallest, margins included.
     static func minimumRoom(apps: [Slot], transient: [Slot], others: [Slot]) -> CGFloat {
-        let (units, fixed) = measure(apps: apps, transient: transient, others: others)
+        let (units, fixed, _) = measure(apps: apps, transient: transient, others: others)
         return units * minTileSize + fixed + 2 * margin
     }
 
-    /// Length of a tile along the Dock, in full tiles.
+    /// Length of a tile along the Dock, in full tiles; for a flexible spacer, the least it takes.
     static func units(of kind: TileKind) -> CGFloat {
-        kind == .smallSpacer ? 0.5 : 1
+        switch kind {
+        case .smallSpacer: return 0.5
+        case .item, .spacer: return 1
+        // Observed on the real Dock (macOS 27.3, at the bottom): with one flexible spacer among 10 apps and
+        // 4 spacers, the Dock stretched to the full width of the screen and the spacer took all the room
+        // left over, the icons keeping their size; with two, reported the same way. Assumed, not tested:
+        // the room is split exactly equally between several; a Dock on the side stretches along its
+        // height likewise; one among the folders does the same; and a Dock that is already full keeps
+        // a minimum, taken to be the width of a small spacer.
+        case .flexSpacer: return 0.5
+        }
     }
 
     static func cellLength(of kind: TileKind, tileSize: CGFloat) -> CGFloat {
         units(of: kind) * tileSize + 2 * cellPadding
     }
 
+    /// Length of a block drawn outside the Dock's layout (tray, tile following the pointer), in full tiles.
+    /// A flexible spacer is shown as long as a full spacer, not at its minimum, which would hardly tell it
+    /// from a small spacer; inside the Dock, `units(of:)` and the stretch decide.
+    static func displayUnits(of kind: TileKind) -> CGFloat {
+        kind == .flexSpacer ? 1 : units(of: kind)
+    }
+
+    static func displayCellLength(of kind: TileKind, tileSize: CGFloat) -> CGFloat {
+        displayUnits(of: kind) * tileSize + 2 * cellPadding
+    }
+
     /// Offsets along the Dock of tiles placed one after the other, from the center of the row they form:
-    /// several dragged tiles follow the pointer as one row.
+    /// several dragged tiles follow the pointer as one row, each at its display length.
     static func rowOffsets(of kinds: [TileKind], tileSize: CGFloat) -> [CGFloat] {
-        let lengths = kinds.map { cellLength(of: $0, tileSize: tileSize) }
+        let lengths = kinds.map { displayCellLength(of: $0, tileSize: tileSize) }
         let total = lengths.reduce(0, +) + CGFloat(max(lengths.count - 1, 0)) * spacing
         var position = -total / 2
         return lengths.map { length in
@@ -160,7 +187,7 @@ struct DockLayout {
     }
 }
 
-/// Tray: the box beside the Dock from which new spacers are pulled.
+/// Tray: the box beside the Dock from which new spacers are pulled, one cell per kind of spacer.
 struct TrayLayout {
     struct Cell: Identifiable {
         let kind: TileKind
@@ -168,7 +195,9 @@ struct TrayLayout {
         var id: TileKind { kind }
     }
 
-    static let size = CGSize(width: 232, height: 92)
+    static let inset: CGFloat = 8
+    static let cellWidth: CGFloat = 104
+    static let size = CGSize(width: CGFloat(TileKind.spacers.count) * cellWidth + 2 * inset, height: 92)
     /// Larger than the overflow of `DockLayout.dropZone`, so the tray stays outside the Dock.
     static let gapBelowDock: CGFloat = 36
     static let blockSize: CGFloat = 40
@@ -192,13 +221,11 @@ struct TrayLayout {
             )
         }
         let frame = CGRect(origin: origin, size: Self.size)
-        let inset: CGFloat = 8
-        let cellWidth = (frame.width - 2 * inset) / 2
         self.frame = frame
-        cells = [TileKind.spacer, .smallSpacer].enumerated().map { index, kind in
+        cells = TileKind.spacers.enumerated().map { index, kind in
             Cell(kind: kind, frame: CGRect(
-                x: frame.minX + inset + CGFloat(index) * cellWidth, y: frame.minY + inset,
-                width: cellWidth, height: frame.height - 2 * inset
+                x: frame.minX + Self.inset + CGFloat(index) * Self.cellWidth, y: frame.minY + Self.inset,
+                width: Self.cellWidth, height: frame.height - 2 * Self.inset
             ))
         }
     }

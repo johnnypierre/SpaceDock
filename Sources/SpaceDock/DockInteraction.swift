@@ -211,7 +211,13 @@ final class DockInteraction: ObservableObject {
             let kinds = tiles.map(\.kind)
             // The dragged tiles close up into a row, the grabbed one staying under the pointer.
             let offset = DockLayout.rowOffsets(of: kinds, tileSize: layout.tileSize)[ids.firstIndex(of: tile.id) ?? 0]
-            let center = layout.edge.moving(CGPoint(x: frame.midX, y: frame.midY), by: -offset)
+            var anchor = CGPoint(x: frame.midX, y: frame.midY)
+            // A stretched flexible spacer is longer than the block that follows the pointer: that block
+            // is centered under it, not left where the middle of the stretched one was.
+            if (layout.edge.isVertical ? frame.height : frame.width) > DockLayout.displayCellLength(of: tile.kind, tileSize: layout.tileSize) {
+                anchor = layout.edge.moving(anchor, by: layout.edge.along(start) - layout.edge.along(anchor))
+            }
+            let center = layout.edge.moving(anchor, by: -offset)
             return Drag(
                 payload: .tiles(ids, grabbed: tile.id), origin: start, kinds: kinds,
                 home: kinds.contains(.item) ? section : nil,
